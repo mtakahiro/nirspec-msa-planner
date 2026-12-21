@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nirspec-msa-planner"
+version = "0.4.1"
+description = "JWST NIRSpec MOS APTX diagnostics, draft mask editing and source wavelength coverage"
+readme = "README.md"
+license-files = ["MSAVIZ_LICENSE.txt"]
+requires-python = ">=3.10"
+dependencies = [
+  "numpy>=1.24",
+  "matplotlib>=3.7",
+  "lxml>=4.9",
+  "scipy>=1.10",
+]
+
+[project.optional-dependencies]
+crds = ["stdatamodels"]
+
+[project.scripts]
+nirspec-msa-planner = "msaplanner:main"
+
+[tool.setuptools]
+py-modules = ["msaplanner"]

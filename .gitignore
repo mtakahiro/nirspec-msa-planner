@@ -1,0 +1,23 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.DS_Store
+# Private APT projects, observational planning data, and generated outputs
+*.aptx
+*.apt
+*.fits
+*.asdf
+*.npz
+*.csv
+diagnostics/
+coverage/
+*_coverage/
+*_diagnostics/
+
+# Draft mask patches and local reference data
+*.json
