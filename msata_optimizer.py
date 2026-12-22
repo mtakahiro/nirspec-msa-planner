@@ -524,14 +524,14 @@ def save_results(directory,results):
     return out
 
 
-def build_tab(parent, root, current, operability, project, after_stage):
+def build_tab(parent, root, current, operability, project, after_stage, open_finder=None):
     """Tk notebook pane. The optimizer itself is backend-independent."""
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
     from matplotlib.figure import Figure
     from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 
-    state={"results":[],"context":None,"changing":False}
+    state={"results":[],"context":None,"changing":False,"view_context":None}
     binvar=tk.StringVar(value="all")
     pointvar=tk.StringVar(value="1")
     maxvar=tk.StringVar(value="8")
@@ -572,6 +572,8 @@ def build_tab(parent, root, current, operability, project, after_stage):
     ttk.Button(buttons,text="Export diagnostics…",command=lambda:action(export_diagnostics)).pack(side="left",padx=2)
     ttk.Button(buttons,text="Export catalog CSV…",command=lambda:action(export_csv)).pack(side="left",padx=2)
     ttk.Button(buttons,text="Stage reference flags…",command=lambda:action(stage)).pack(side="left",padx=2)
+    if open_finder is not None:
+        ttk.Button(buttons,text="Find candidates…",command=open_finder).pack(side="left",padx=2)
     ttk.Label(parent,textvariable=status,wraplength=1000,padding=(5,0)).pack(fill="x")
     # Compact multi-bin comparison; select a row to see that bin's full plot.
     cols=("bin","pass","refs","q","nominal","worst","baseline")
@@ -607,7 +609,11 @@ def build_tab(parent, root, current, operability, project, after_stage):
         o,c=current()
         state["changing"]=True
         pointbox["values"]=list(map(str,range(1,len(c.points)+1)))
-        if pointvar.get() not in pointbox["values"]:pointvar.set("1")
+        context=(o.number,c.name)
+        if state["view_context"]!=context:
+            poolvar.set("");pointvar.set("1")
+        elif pointvar.get() not in pointbox["values"]:pointvar.set("1")
+        state["view_context"]=context
         state["changing"]=False
         invalidate()
     def chosen():
@@ -672,5 +678,16 @@ def build_tab(parent, root, current, operability, project, after_stage):
     table.bind("<<TreeviewSelect>>",display)
     for var in (binvar,pointvar,maxvar,dropvar,sigvar,guardvar,edgevar,magvar,strictvar,neighbors,poolvar):
         var.trace_add("write",invalidate)
+    def load_pool(ids,point,bin_name,screen):
+        # Match the finder screening settings so approval is not silently
+        # evaluated at a different pointing or with different risk criteria.
+        state["changing"]=True
+        try:
+            poolvar.set(", ".join(ids));pointvar.set(str(point));binvar.set(bin_name)
+            guardvar.set(str(screen.guard));edgevar.set(str(screen.edge_margin))
+            magvar.set(str(screen.magnitude_margin));strictvar.set(screen.strict_operability)
+            neighbors.set(screen.check_neighbors)
+        finally:state["changing"]=False
+        run()
     placeholder()
-    return refresh
+    return refresh,load_pool

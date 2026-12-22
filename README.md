@@ -1,4 +1,4 @@
-# MSA Planner — v0.5.0.dev1 (MSATA optimizer development branch)
+# MSA Planner — v0.5.0.dev2 (MSATA optimizer development branch)
 Python desktop diagnostic and draft-mask editor for JWST NIRSpec MOS projects.
 
 ![Example MSA mask with failed shutters, spectral-overlap guides, fixed slits and source-specific wavelength coverage](examples/preview.png)
@@ -37,9 +37,77 @@ python msaplanner.py /path/to/program.aptx --diagnostics ./diagnostics --obs 1 -
 python msaplanner.py /path/to/program.aptx --diagnostics ./diagnostics
 ```
 
+## Reference Candidate Finder (development version 0.5.0.dev2)
+
+The new **Reference finder** tab searches the entire ingested APT catalog
+(not only Reference=true rows). It does not detect new sources outside the
+catalog or classify galaxies from their images automatically.
+
+![Synthetic reference candidate finder preview](examples/reference_finder_preview.png)
+
+*Fabricated catalog: existing references and new compact/unknown-size review candidates
+in different MSA quadrants. Regenerate with `python examples/make_finder_preview.py`.*
+
+1. Select the observation, configuration, and actual first science pointing of
+   the visit. Open **Reference finder** (or **Find candidates** in the optimizer).
+2. Choose a TA bin or **all**, the maximum compact-source FWHM (default 0.20
+   arcsec), and whether to show unknown-size objects. Confirm the input FWHM
+   units; for pixel units provide the correct image pixel scale.
+3. Click **Scan catalog**. The finder uses the optimizer's same TA magnitude,
+   nominal quadrant/shutter, and catalog-neighbor checks. Unavailable TA
+   magnitudes are not synthesized. Zero, negative, nonfinite and conventional
+   sentinel FWHM entries are treated as **unknown**, never as compact.
+   Stellarity is shown for context; it is not a validated star classifier.
+4. Review the candidate map and filterable list; filter by quadrant,
+   review state or ID. Candidates in quadrants with few passing existing
+   references are prioritized. The displayed counts are a union across selected
+   TA bins; separate objects may pass different bins. The detailed pane lists
+   each bin's magnitude and reasons/warnings. The table's Min mag is the
+   smallest available passing magnitude (or smallest known magnitude if none pass).
+5. Optionally load a sky-aligned HST/NIRCam FITS mosaic and select **Cutout** for
+   visual review. Confirm centroid, morphology, proper motion/astrometry and
+   isolation. An unknown-size candidate can only join the pool by explicit
+   approval. Existing vetted reference flags form the initial approved pool;
+   they are not silently removed by the morphology filter.
+6. Select **Approve selected** for each new vetted source (or **Unapprove** to
+   remove one from the review pool). **Optimize approved pool** passes the exact
+   reviewed IDs, pointing, chosen bin and screening settings to the MSATA
+   optimizer and runs it immediately. This does not edit the parent catalog.
+   Only the optimizer's separate **Stage reference flags** action changes flags,
+   and saving a new APTX still requires APT validation. Review each visit separately.
+
+### Optional FITS inspection
+
+```bash
+python -m pip install -e '.[imaging]'
+```
+
+Choose a 2D celestial-WCS FITS image using **Load FITS**; the SCI extension is
+preferred if present. The approximate MSA-coordinate backdrop is resampled
+from the WCS; the cutout uses the source RA/Dec directly and shows an
+illustrative 3.2 arcsec square and 0.3 arcsec diameter guide in native image
+pixel axes (not the rotated flight TA stamp). No imaging is uploaded or
+embedded in the APTX. Visual inspection is not a photometric or astrometric
+measurement; use a correctly registered mosaic.
+
+The review list can be exported to a separate CSV (not an APT import catalog),
+or generated without the GUI:
+
+```bash
+nirspec-msa-planner program.aptx --obs 1 --config c1 \
+  --find-reference-candidates --msata-bin all \
+  --finder-fwhm-max 0.20 --finder-out reference_review_c1.csv
+```
+
+Use `--finder-known-size-only` to exclude unknown-size new objects; use
+`--msata-warn-operability` to test sensitivity to the approximate shutter
+projection and operability map. Exported review CSVs include missing and
+rejected objects, per-bin reasons/warnings, and existing approval state.
+No newly discovered candidates are automatically approved.
+
 ## Experimental geometry-based MSATA optimizer
 
-This feature is on `feature/msata-optimizer` (development version 0.5.0.dev1).
+This feature is on `feature/msata-optimizer` (development version 0.5.0.dev2).
 It proposes a reference-object subset **without changing the science pointing,
 science allocation, commanded shutters, or slitlet groups**. It does not
 regenerate an APT acquisition configuration or simulate the flight algorithm.
@@ -410,7 +478,7 @@ for the default overlay.
 Run the self-contained tests with:
 
 ```bash
-python -m unittest -v test_msaplanner test_msata_optimizer
+python -m unittest -v test_msaplanner test_msata_optimizer test_reference_finder
 ```
 
 The synthetic fixture exercises the parser, plot rendering, conservative

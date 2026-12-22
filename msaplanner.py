@@ -1765,8 +1765,8 @@ def run_gui(project,coords="sky",overlays=None,only=None,wave_model=None,target_
     left=ttk.Frame(pane);right=ttk.Frame(pane,padding=8);pane.add(left,weight=4);pane.add(right,weight=1)
     nb=ttk.Notebook(left);nb.pack(fill="both",expand=True)
     skyframe=ttk.Frame(nb);maskframe=ttk.Frame(nb);overviewframe=ttk.Frame(nb);coverageframe=ttk.Frame(nb)
-    msataframe=ttk.Frame(nb)
-    nb.add(skyframe,text="Targets");nb.add(overviewframe,text="Mask overview");nb.add(maskframe,text="Shutter editor");nb.add(coverageframe,text="Wavelength coverage");nb.add(msataframe,text="MSATA optimizer")
+    msataframe=ttk.Frame(nb);finderframe=ttk.Frame(nb)
+    nb.add(skyframe,text="Targets");nb.add(overviewframe,text="Mask overview");nb.add(maskframe,text="Shutter editor");nb.add(coverageframe,text="Wavelength coverage");nb.add(msataframe,text="MSATA optimizer");nb.add(finderframe,text="Reference finder")
     sf=Figure(figsize=(7,6));sc=FigureCanvasTkAgg(sf,master=skyframe);st=NavigationToolbar2Tk(sc,skyframe,pack_toolbar=False);st.update();st.pack(side="bottom",fill="x");sc.get_tk_widget().pack(fill="both",expand=True)
     mf=Figure(figsize=(8,6));mc=FigureCanvasTkAgg(mf,master=maskframe);mt=NavigationToolbar2Tk(mc,maskframe,pack_toolbar=False);mt.update();mt.pack(side="bottom",fill="x");mc.get_tk_widget().pack(fill="both",expand=True)
     of=Figure(figsize=(8,7));oc=FigureCanvasTkAgg(of,master=overviewframe);ot=NavigationToolbar2Tk(oc,overviewframe,pack_toolbar=False);ot.update();ot.pack(side="bottom",fill="x");oc.get_tk_widget().pack(fill="both",expand=True)
@@ -1856,7 +1856,13 @@ def run_gui(project,coords="sky",overlays=None,only=None,wave_model=None,target_
     def after_msata_stage(n):
         message.set(f"Staged {n} reference-only flag changes. Save a new catalog APTX and validate in APT.")
         redraw()
-    refresh_msata=build_tab(msataframe,root,current,lambda:overlays.operability,project,after_msata_stage)
+    refresh_msata,load_msata_pool=build_tab(msataframe,root,current,lambda:overlays.operability,
+        project,after_msata_stage,lambda:nb.select(finderframe))
+    from reference_finder import build_tab as build_finder
+    def send_to_optimizer(ids,point,bin_name,settings):
+        nb.select(msataframe)
+        load_msata_pool(ids,point,bin_name,settings)
+    refresh_finder=build_finder(finderframe,root,current,lambda:overlays.operability,send_to_optimizer)
     def redraw(*_):
         o,c=current()
         if o.number not in state["geom"]:state["geom"][o.number]=observation_geometry(o)
@@ -1868,6 +1874,7 @@ def run_gui(project,coords="sky",overlays=None,only=None,wave_model=None,target_
         mask_overview(of,o,c,overlays);oc.draw_idle()
         redraw_coverage()
         refresh_msata()
+        refresh_finder()
         eligible=sum(o.cat.eligible(r,binvar.get()) for r in o.cat.rows.values())
         hi={key for key,r in o.cat.rows.items() if finite(r.get("Weight"),0)>=1000}
         info.set(f"{o.label}\n{len(o.cat.rows)} catalog objects\n{len(c.targets)} assigned IDs in {c.name}\n{len(o.target_union())} assigned across observation\n{len(hi-o.target_union())} high-weight IDs unassigned (full catalog)\n{eligible} photometric candidates (full catalog)\nMSATA selection: {o.refs or 'blank'}\nDraft shutters +{len(c.current-c.original)} / −{len(c.original-c.current)}")
@@ -1986,6 +1993,12 @@ def main():
     parser.add_argument("--no-failures",action="store_true",help="Hide failed-shutter markers")
     parser.add_argument("--no-fixed-slits",action="store_true",help="Hide fixed apertures / IFU")
     parser.add_argument("--no-dispersion",action="store_true",help="Hide dispersion-axis arrow")
+    parser.add_argument("--find-reference-candidates",action="store_true",help="Scan the full APT catalog and export a reference review CSV (no automatic approval)")
+    parser.add_argument("--finder-fwhm-max",type=float,default=.20,help="Maximum candidate FWHM in arcsec")
+    parser.add_argument("--finder-fwhm-unit",choices=["arcsec","pixels"],default="arcsec",help="Units of catalog FWHM; confirm the source catalog")
+    parser.add_argument("--finder-pixel-scale",type=float,default=.03,help="Arcsec per pixel if FWHM is in pixels")
+    parser.add_argument("--finder-known-size-only",action="store_true",help="Exclude objects with missing/zero FWHM from new review shortlist")
+    parser.add_argument("--finder-out",default="reference_review.csv",help="New candidate review CSV (never overwritten)")
     parser.add_argument("--msata-optimize",action="store_true",help="Optimize vetted acquisition references and export diagnostics (no GUI)")
     parser.add_argument("--msata-bin",choices=["all",*BINS],default="all",help="TA filter/readout bin; default compare all")
     parser.add_argument("--msata-max-references",type=int,default=8,help="Maximum proposed references (5–20; >8 requires PC confirmation)")
@@ -2014,7 +2027,7 @@ def main():
     args=parser.parse_args()
     if args.trace_halfwidth is not None and not 0<=args.trace_halfwidth<=364:parser.error("--trace-halfwidth must be between 0 and 364")
     if not args.aptx:
-        if args.report or args.diagnostics or args.coverage or args.msata_optimize:parser.error("APTX path required")
+        if args.report or args.diagnostics or args.coverage or args.msata_optimize or args.find_reference_candidates:parser.error("APTX path required")
         import tkinter as tk
         from tkinter import filedialog
         r=tk.Tk();r.withdraw()
@@ -2025,7 +2038,7 @@ def main():
     if args.config and not args.obs:parser.error("--config requires --obs")
     if args.config and args.config not in project.obs[args.obs].configs:parser.error("Configuration does not exist")
     if args.coverage and not args.obs:parser.error("--coverage requires --obs")
-    if args.msata_optimize and not (args.obs and args.config):parser.error("--msata-optimize requires --obs and --config")
+    if (args.msata_optimize or args.find_reference_candidates) and not (args.obs and args.config):parser.error("MSATA optimization/finder requires --obs and --config")
     if args.msata_export_catalog and not args.msata_optimize:parser.error("--msata-export-catalog requires --msata-optimize")
     if args.target_info and not (args.obs and args.config):parser.error("--target-info requires --obs and --config")
     try:
@@ -2059,6 +2072,23 @@ def main():
         coverage_csv(out/f"{name}.csv",o,args.coverage,rows,wave_model)
         print(wave_model.range_label,format_interval(wave_model.band(band_key(o))),"μm")
         print(coverage_summary(rows));print(f"Wavelength coverage saved to {out.resolve()}")
+    if args.find_reference_candidates:
+        from reference_finder import FinderSettings,discover,initial_approved,quadrant_counts,export_review
+        from msata_optimizer import Settings
+        o=project.obs[args.obs];c=o.configs[args.config]
+        try:
+            fset=FinderSettings(args.finder_fwhm_max,args.finder_fwhm_unit,
+                args.finder_pixel_scale,not args.finder_known_size_only)
+            screening=Settings(guard=args.msata_guard,edge_margin=args.msata_edge_margin,
+                magnitude_margin=args.msata_mag_margin,strict_operability=not args.msata_warn_operability,
+                check_neighbors=not args.msata_no_neighbor_check)
+            result=discover(o,c,overlays.operability,args.msata_bin,args.msata_point,fset,screening)
+            approved=initial_approved(result)
+            export_review(args.finder_out,result,approved)
+            for q,count in quadrant_counts(result,approved).items():print(f"Q{q}: {count}")
+            print("Candidate review:",Path(args.finder_out).resolve(),
+                  "(union of tested bins; no new objects automatically approved)")
+        except (ValueError,OSError,KeyError) as e:parser.error(str(e))
     if args.msata_optimize:
         from msata_optimizer import Settings,optimize,summary,save_results,export_catalog
         o=project.obs[args.obs];c=o.configs[args.config]
@@ -2074,6 +2104,6 @@ def main():
                 export_catalog(args.msata_export_catalog,o.cat,results[0])
                 print("Catalog copy exported: confirm other visits sharing this catalog before import.")
         except (ValueError,OSError,KeyError) as e:parser.error(str(e))
-    if not args.report and not args.diagnostics and not args.coverage and not args.msata_optimize:
+    if not args.report and not args.diagnostics and not args.coverage and not args.msata_optimize and not args.find_reference_candidates:
         run_gui(project,args.coords,overlays,args.obs,wave_model,target_info,args.config)
 if __name__=="__main__":main()
