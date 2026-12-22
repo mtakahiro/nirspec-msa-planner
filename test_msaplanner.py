@@ -1,4 +1,5 @@
 """Self-contained regression tests. The fake APTX tests the parser only."""
+import copy
 import csv
 import json
 import math
@@ -76,6 +77,66 @@ class TestPlanner(unittest.TestCase):
         self.assertEqual(len(self.o.configs),2)
         self.assertEqual(len(self.c.original),15)
         self.assertEqual(len(self.c.targets),5)
+
+    def alias_fixture(self, *, broken=False, with_plan=True):
+        dest=self.base/"alias.aptx"
+        with zipfile.ZipFile(self.path) as z:
+            root=ET.fromstring(z.read("proposal.xml"))
+            first=m.descendants(root,"Catalog")[0]
+            other=copy.deepcopy(first)
+            m.child(other,"Name").text="Other field with same IDs"
+            root.insert(0,other)
+            mos=m.descendants(root,"NirspecMOS")[0]
+            m.child(mos,"PrimaryCandidateSet").text="primary (5 sources)"
+            filler=ET.SubElement(mos,"FillerCandidateSet")
+            filler.text="filler (1,000 sources)"
+            m.child(mos,"Plans").text=json.dumps(["synthetic plan"])
+            if broken:
+                m.child(m.descendants(mos,"Configuration")[0],"primaries").text="1001 9999"
+            with zipfile.ZipFile(dest,"w") as out:
+                for item in z.infolist():
+                    out.writestr(item,ET.tostring(root,encoding="UTF-8") if item.filename=="proposal.xml" else z.read(item.filename))
+                if with_plan:
+                    out.writestr("plan.json",json.dumps({"instrument":"JWST/NIRSpec","name":"synthetic plan",
+                        "catalog":{"name":"Synthetic catalog","primariesName":"primary","fillersName":"filler"},
+                        "configs":[]}))
+        return dest
+
+    def test_candidate_set_alias_parent_not_guessed_by_ids(self):
+        p=m.Project(self.alias_fixture())
+        self.assertEqual(p.obs["1"].cat.name,"Synthetic catalog")
+        self.assertEqual(len(p.catalogs),2)
+        self.assertIn("resolved to embedded parent",p.obs["1"].catalog_binding)
+        self.assertEqual(p.obs["1"].configs["c1"].original,self.c.original)
+        self.assertEqual(p.obs["1"].configs["c1"].targets,self.c.targets)
+        # Catalog changes still round-trip without rewriting candidate labels.
+        p.obs["1"].cat.edit("1001",99,True)
+        dst=self.base/"alias_edit.aptx"
+        p.export_aptx(dst)
+        loaded=m.Project(dst)
+        self.assertEqual(loaded.obs["1"].cat.rows["1001"]["Weight"],"99")
+        self.assertEqual(loaded.catalogs["Other field with same IDs"].rows["1001"]["Weight"],"1000")
+        self.assertEqual(m.val(m.descendants(loaded.root,"NirspecMOS")[0],"PrimaryCandidateSet"),"primary (5 sources)")
+
+    def test_alias_missing_assigned_id_refused(self):
+        with self.assertRaisesRegex(ValueError,"lacks 1 active assigned IDs"):
+            m.Project(self.alias_fixture(broken=True))
+
+    def test_unresolved_alias_can_be_explicitly_mapped(self):
+        path=self.alias_fixture(with_plan=False)
+        with self.assertRaisesRegex(ValueError,"Cannot resolve a parent catalog safely"):
+            m.Project(path)
+        p=m.Project(path,{"1":"Synthetic catalog"})
+        self.assertEqual(p.obs["1"].cat.name,"Synthetic catalog")
+        self.assertIn("Explicit catalog mapping",p.obs["1"].catalog_binding)
+        p.obs["1"].cat.edit("1001",42,False)
+        p.export_aptx(self.base/"mapped.aptx")
+        with self.assertRaisesRegex(ValueError,"not embedded"):
+            m.Project(path,{"1":"not a catalog"})
+
+    def test_separate_filler_catalog_refused(self):
+        with self.assertRaisesRegex(ValueError,"Separate primary/filler"):
+            m.resolve_observation_catalog({"a":self.o.cat,"b":self.o.cat},"1","a","b",{},self.c.targets)
 
     def test_msa_orientation(self):
         self.assertLess(m.mask_xy(3,183,86)[0],m.mask_xy(1,183,86)[0])

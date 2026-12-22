@@ -1,4 +1,4 @@
-# MSA Planner — v0.5.0.dev4 (MSATA optimizer development branch)
+# MSA Planner — v0.5.0.dev5 (MSATA optimizer development branch)
 Python desktop diagnostic and draft-mask editor for JWST NIRSpec MOS projects.
 
 ![Example MSA mask with failed shutters, spectral-overlap guides, fixed slits and source-specific wavelength coverage](examples/preview.png)
@@ -37,7 +37,29 @@ python msaplanner.py /path/to/program.aptx --diagnostics ./diagnostics --obs 1 -
 python msaplanner.py /path/to/program.aptx --diagnostics ./diagnostics
 ```
 
-## Reference Candidate Finder (development version 0.5.0.dev4)
+## Candidate-set aliases (APT custom primary/filler sets)
+
+When an observation names a candidate subset such as `primary` instead of
+its embedded catalog, the planner resolves it through the associated saved
+MPT plan's `catalog.name`, `primariesName` and `fillersName`. It checks that
+all active science assignment IDs are present and warns about the mapping;
+it still uses the observation XML for the actual science shutter mask and
+source assignments. This does **not** change candidate sets or replan masks.
+
+If that association is absent or ambiguous, the planner reports the embedded
+catalog names rather than guessing from overlapping IDs. After identifying the
+correct parent in APT, you may explicitly map it:
+
+```bash
+nirspec-msa-planner program.aptx --coords msa --catalog-map '1=exact_parent_catalog_name'
+```
+
+Repeat `--catalog-map` for other affected observations. The mapping must match
+an embedded catalog and contain the active assignments. A separate primary
+and filler catalog is not safely supported. Verify the parent catalog and
+reference flags in APT before saving or using the optimized reference pool.
+
+## Reference Candidate Finder (development version 0.5.0.dev5)
 
 The new **Reference finder** tab searches the entire ingested APT catalog
 (not only Reference=true rows). It does not detect new sources outside the
@@ -120,7 +142,7 @@ No newly discovered candidates are automatically approved.
 
 ## Experimental geometry-based MSATA optimizer
 
-This feature is on `feature/msata-optimizer` (development version 0.5.0.dev4).
+This feature is on `feature/msata-optimizer` (development version 0.5.0.dev5).
 It proposes a reference-object subset **without changing the science pointing,
 science allocation, commanded shutters, or slitlet groups**. It does not
 regenerate an APT acquisition configuration or simulate the flight algorithm.

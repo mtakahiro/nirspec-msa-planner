@@ -199,6 +199,7 @@ class Obs:
     grating_filter: str=""
     spectral_offset_map: str=""
     spectral_offset_threshold: str=""
+    catalog_binding: str=""
     @property
     def center(self):
         p=[p for c in self.configs.values() for p in c.points]
@@ -207,6 +208,7 @@ class Obs:
     def target_union(self):return set().union(*(c.targets for c in self.configs.values()))
     def warnings(self):
         w=[]
+        if self.catalog_binding:w.append(self.catalog_binding)
         if self.ta_method=="MSATA" and not self.refs:w.append("MSATA: ReferenceStars is blank in saved observation XML")
         if self.ta_method=="MSATA" and not self.acq:w.append("MSATA: AcqMsaAcquisitionConfigFile is blank in saved observation XML")
         if all(self.cat.mag_key(b) is None for b in ["F110W","F140X","CLEAR"]):w.append("No NIRSpec TA magnitude column in catalog")
@@ -216,9 +218,65 @@ class Obs:
             if missing:w.append(f"{c.name}: {len(missing)} assigned IDs absent from catalog")
         return w
 
+def candidate_set_name(value):
+    """APT decorates candidate-set labels with a human-readable source count."""
+    return re.sub(r"\s+\([\d,]+\s+sources?\)\s*$","",str(value or "").strip(),flags=re.I)
+
+
+def resolve_observation_catalog(catalogs, number, primary, filler, plan, active_ids, override=None):
+    """Resolve a candidate-set alias to a *named* embedded parent catalog.
+
+    Never infer a catalog from ID overlap alone: different sky fields commonly
+    reuse source IDs. Saved MPT data may be historical, so require a matching
+    alias and current assignment IDs before accepting the parent. The caller
+    retains the original observation XML and all original config assignments.
+    """
+    primary=candidate_set_name(primary)
+    filler=candidate_set_name(filler)
+    metadata=plan.get("catalog",{}) if isinstance(plan,dict) else {}
+    if not isinstance(metadata,dict):metadata={}
+    parent=candidate_set_name(metadata.get("name"))
+    plan_primary=candidate_set_name(metadata.get("primariesName"))
+    plan_filler=candidate_set_name(metadata.get("fillersName"))
+    available=", ".join(repr(n) for n in catalogs) or "(none)"
+    detail=(f"Observation {number}: primary candidate set {primary!r}, "
+            f"filler {filler!r}; saved MPT catalog {parent or '(not found)'!r} "
+            f"(primary alias {plan_primary!r}, filler alias {plan_filler!r}). "
+            f"Embedded catalogs: {available}.")
+    if override is not None:
+        if override not in catalogs:
+            raise ValueError(f"{detail} Explicit catalog {override!r} is not embedded.")
+        if primary in catalogs and primary!=override:
+            raise ValueError(f"{detail} Cannot override the directly named primary catalog.")
+        name=override
+        note=f"Explicit catalog mapping: {primary!r} -> {name!r}; verify the parent catalog in APT."
+    elif primary in catalogs:
+        name=primary
+        note=""
+    elif parent in catalogs and primary and primary==plan_primary:
+        name=parent
+        note=(f"Candidate set {primary!r} resolved to embedded parent catalog {name!r} "
+              "using the saved MPT plan; active assignment IDs checked. Verify the parent in APT.")
+    else:
+        raise ValueError(f"{detail} Cannot resolve a parent catalog safely. "
+                         f"Check the active MSA plan in APT or specify --catalog-map {number}=CATALOG.")
+    if filler in catalogs and filler!=name:
+        raise ValueError(f"{detail} Separate primary/filler catalogs are not supported safely.")
+    if note:
+        if filler and filler!=name and filler!=plan_filler and override is None:
+            raise ValueError(f"{detail} Filler alias does not match the saved parent catalog.")
+        missing=active_ids-catalogs[name].rows.keys()
+        if missing:
+            example=", ".join(sorted(missing)[:5])
+            raise ValueError(f"{detail} Parent {name!r} lacks {len(missing)} active assigned IDs "
+                             f"(e.g. {example}); not using an unverified mapping.")
+    return catalogs[name],note
+
+
 class Project:
-    def __init__(self,path):
+    def __init__(self,path,catalog_map=None):
         self.path=Path(path).resolve()
+        self.catalog_map=dict(catalog_map or {})
         with zipfile.ZipFile(self.path) as z:
             if z.testzip(): raise ValueError("Archive CRC failure")
             manifest=z.read("manifest").decode()
@@ -238,19 +296,25 @@ class Project:
             mos=descendants(o,"NirspecMOS")
             if not mos:continue
             m=mos[0]; number=val(o,"Number")
-            candidate=re.sub(r" \([0-9]+ sources\)$","",val(m,"PrimaryCandidateSet"))
-            if candidate not in self.catalogs:raise ValueError(f"Observation {number}: catalog {candidate!r} not found")
+            candidate=val(m,"PrimaryCandidateSet")
+            filler=val(m,"FillerCandidateSet")
             plans=json.loads(val(m,"Plans","[]"))
             plan=plans[0] if len(plans)==1 else ""
-            jp={c["name"]:c for c in self.plans.get(plan,{}).get("configs",[])}
+            saved_plan=self.plans.get(plan,{})
+            jp={c["name"]:c for c in saved_plan.get("configs",[])}
             confs={}
             for e in children(m,"Configuration"):
                 name=e.get("Name")
                 if not name:continue
                 ps=[val(c,"Pointing") for c in descendants(m,"ConfigurationPointing") if val(c,"Configuration")==name]
                 confs[name]=Config(name,parse_shutters(val(e,"shutters")),parse_slitlets(val(e,"slitlets")),ids(val(e,"primaries")),ids(val(e,"fillers")),[sexagesimal(p) for p in ps],ps,jp.get(name))
-            self.obs[number]=Obs(number,val(o,"Label"),plan,self.catalogs[candidate],finite(val(m,"AperturePA").split()[0]),val(m,"TaMethod"),val(m,"ReferenceStars"),val(m,"AcqMsaAcquisitionConfigFile"),confs,val(m,"GratingFilters"),val(m,"SpectralOffsetMap"),val(m,"SpectralOffsetThreshold"))
+            active_ids=set().union(*(c.targets for c in confs.values()))
+            catalog,binding=resolve_observation_catalog(self.catalogs,number,candidate,filler,
+                saved_plan,active_ids,self.catalog_map.get(number))
+            self.obs[number]=Obs(number,val(o,"Label"),plan,catalog,finite(val(m,"AperturePA").split()[0]),val(m,"TaMethod"),val(m,"ReferenceStars"),val(m,"AcqMsaAcquisitionConfigFile"),confs,val(m,"GratingFilters"),val(m,"SpectralOffsetMap"),val(m,"SpectralOffsetThreshold"),binding)
         if not self.obs: raise ValueError("No MOS observations found")
+        unknown=set(self.catalog_map)-self.obs.keys()
+        if unknown:raise ValueError(f"Catalog mapping refers to unknown MOS observation(s): {', '.join(sorted(unknown))}")
     def export_aptx(self,dest):
         """Only catalog edits. Preserve unchanged ZIP member contents byte-for-byte."""
         dest=Path(dest).resolve()
@@ -265,7 +329,7 @@ class Project:
                 created=True
                 for item in zin.infolist():zout.writestr(item,payload if item.filename==self.xml_name else zin.read(item.filename))
                 zout.comment=zin.comment
-            check=Project(dest)
+            check=Project(dest,self.catalog_map)
             for name,c in self.catalogs.items():
                 if c.rows!=check.catalogs[name].rows:raise ValueError(f"Round-trip catalog verification failed for {name}")
             for no,o in self.obs.items():
@@ -2000,6 +2064,8 @@ def main():
     parser.add_argument("--report",action="store_true",help="Print parser-level diagnostic report")
     parser.add_argument("--diagnostics",metavar="DIRECTORY",help="Export PNG/CSV/text diagnostics (no GUI)")
     parser.add_argument("--obs",help="Limit diagnostic figures to observation number")
+    parser.add_argument("--catalog-map",action="append",default=[],metavar="OBS=CATALOG",
+                        help="Explicitly map an unresolved candidate-set alias to an embedded parent catalog (repeat per observation)")
     parser.add_argument("--coords",choices=["sky","msa","both"],default="sky",help="Plot in sky offsets, APT-aligned nominal MSA coordinates, or both (batch export)")
     parser.add_argument("--msa-coords",dest="coords",action="store_const",const="msa",help="Alias for --coords msa")
     parser.add_argument("--operability",metavar="CSV_OR_JSON",help="APT exported shutter CSV or CRDS MSAOPER JSON (default: bundled, labelled snapshot)")
@@ -2050,7 +2116,17 @@ def main():
         r=tk.Tk();r.withdraw()
         args.aptx=file_dialog("askopenfilename",title="Open APTX",filetypes=[("JWST APTX","*.aptx")]);r.destroy()
         if not args.aptx:return
-    project=Project(args.aptx)
+    catalog_map={}
+    for mapping in args.catalog_map:
+        number,sep,name=mapping.partition("=")
+        number,name=number.strip(),name.strip()
+        if not sep or not number or not name or number in catalog_map:
+            parser.error("--catalog-map must be OBS=CATALOG (at most once per observation)")
+        catalog_map[number]=name
+    try:project=Project(args.aptx,catalog_map)
+    except (ValueError,OSError,KeyError,zipfile.BadZipFile) as e:parser.error(str(e))
+    for o in project.obs.values():
+        if o.catalog_binding:print(f"Observation {o.number}: {o.catalog_binding}",file=sys.stderr)
     if args.obs and args.obs not in project.obs:parser.error("Observation does not exist")
     if args.config and not args.obs:parser.error("--config requires --obs")
     if args.config and args.config not in project.obs[args.obs].configs:parser.error("Configuration does not exist")
