@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nirspec-msa-planner"
-version = "0.5.0.dev3"
+version = "0.5.0.dev4"
 description = "JWST NIRSpec MOS APTX diagnostics, draft mask editing, wavelength coverage and experimental MSATA optimization"
 readme = "README.md"
 license-files = ["MSAVIZ_LICENSE.txt"]
@@ -24,4 +24,4 @@ imaging = ["astropy>=5.3"]
 nirspec-msa-planner = "msaplanner:main"
 
 [tool.setuptools]
-py-modules = ["msaplanner", "msata_optimizer", "reference_finder"]
+py-modules = ["msaplanner", "msata_optimizer", "reference_finder", "local_file_browser"]

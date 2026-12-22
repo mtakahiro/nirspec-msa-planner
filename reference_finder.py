@@ -552,8 +552,8 @@ def build_tab(parent,root,current,operability,send_to_optimizer):
             initialfile=f"obs{r.obs_number}_{r.config}_reference_review.csv",filetypes=[("CSV","*.csv")])
         if p:export_review(p,r,state["approved"]);status.set(f"Exported candidate review: {p}")
     def load_image():
-        p=m.file_dialog("askopenfilename",parent=root,title="Load celestial-WCS FITS image",
-                        filetypes=[("FITS",("*.fits","*.fit","*.fts","*.fits.gz","*.fz")),("All","*")])
+        from local_file_browser import browse_fits
+        p=browse_fits(root,initial=state["image"].path if state["image"] else None)
         if p:load_image_path(p)
     def enter_image_path():
         p=simpledialog.askstring("FITS image path",

@@ -111,6 +111,18 @@ class TestReferenceFinder(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"FITS file not found"):
             f.FITSImage(self.base/"missing.fits")
 
+    def test_local_fits_browser_listing(self):
+        from local_file_browser import directory_entries
+        for name in ("z_folder", "a_folder", ".hidden_folder"):
+            (self.base/name).mkdir()
+        for name in ("B.FITS", "a.fits.gz", "mosaic.fit.gz", "compressed.fz", "readme.txt", ".hidden.fits"):
+            (self.base/name).touch()
+        result=directory_entries(self.base)
+        self.assertEqual([p.name for p,is_dir in result if is_dir],["a_folder","z_folder"])
+        self.assertEqual([p.name for p,is_dir in result if not is_dir],["a.fits.gz","B.FITS","compressed.fz","mosaic.fit.gz"])
+        names={p.name for p,_ in directory_entries(self.base,fits_only=False,show_hidden=True)}
+        self.assertTrue({"readme.txt",".hidden.fits",".hidden_folder"}<=names)
+
     def test_image_scale(self):
         self.assertEqual(f._scale_image(np.ones((3,3)))[0],1)
         with self.assertRaises(ValueError):f._scale_image(np.full((2,2),np.nan))

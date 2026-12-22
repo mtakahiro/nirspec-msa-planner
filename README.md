@@ -1,4 +1,4 @@
-# MSA Planner — v0.5.0.dev3 (MSATA optimizer development branch)
+# MSA Planner — v0.5.0.dev4 (MSATA optimizer development branch)
 Python desktop diagnostic and draft-mask editor for JWST NIRSpec MOS projects.
 
 ![Example MSA mask with failed shutters, spectral-overlap guides, fixed slits and source-specific wavelength coverage](examples/preview.png)
@@ -37,7 +37,7 @@ python msaplanner.py /path/to/program.aptx --diagnostics ./diagnostics --obs 1 -
 python msaplanner.py /path/to/program.aptx --diagnostics ./diagnostics
 ```
 
-## Reference Candidate Finder (development version 0.5.0.dev3)
+## Reference Candidate Finder (development version 0.5.0.dev4)
 
 The new **Reference finder** tab searches the entire ingested APT catalog
 (not only Reference=true rows). It does not detect new sources outside the
@@ -83,9 +83,12 @@ python -m pip install -e '.[imaging]'
 ```
 
 Choose a 2D celestial-WCS FITS image using **Load FITS**; the SCI extension is
-preferred if present. On macOS, native chooser file-type filters are omitted
-to avoid a Tk 8.6 Cocoa crash. If the native chooser still fails, select
-**FITS path…** and paste the full filename, or start the GUI directly with:
+preferred if present. **Load FITS** opens a built-in file browser with
+folder navigation, Home/Desktop/Documents/Downloads shortcuts, mounted volumes
+(on macOS), and a FITS-only filter. Double-click folders and select the image
+to open. This browser never calls the native Cocoa file chooser, avoiding
+the Tk 8.6 crash. Alternatively, select **FITS path…** and paste the full
+filename, or start the GUI directly with:
 
 ```bash
 python msaplanner.py program.aptx --coords msa --finder-fits "/path/to/mosaic.fits"
@@ -117,7 +120,7 @@ No newly discovered candidates are automatically approved.
 
 ## Experimental geometry-based MSATA optimizer
 
-This feature is on `feature/msata-optimizer` (development version 0.5.0.dev3).
+This feature is on `feature/msata-optimizer` (development version 0.5.0.dev4).
 It proposes a reference-object subset **without changing the science pointing,
 science allocation, commanded shutters, or slitlet groups**. It does not
 regenerate an APT acquisition configuration or simulate the flight algorithm.
