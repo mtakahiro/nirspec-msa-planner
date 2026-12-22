@@ -327,6 +327,112 @@ def plot_map(ax,result,approved=(),selected=None,visible=None,backdrop=None):
     if handles:ax.legend(loc="upper center",bbox_to_anchor=(.5,-.12),ncol=2,fontsize=7,frameon=False)
 
 
+
+def source_metadata(o,c,sid):
+    """Snapshot all embedded catalog fields, without interpreting their units.
+
+    Assignment roles come from the saved configurations, not TA screening.
+    IDs are scoped to the observation's parent catalog.
+    """
+    if sid not in o.cat.rows:
+        raise ValueError(f"Source ID {sid} is not in catalog {o.cat.name}")
+    row=o.cat.rows[sid]
+    assignments=[]
+    for name,cfg in o.configs.items():
+        roles=[]
+        if sid in cfg.primary:roles.append("primary")
+        if sid in cfg.filler:roles.append("filler")
+        if roles:assignments.append(f"{name} ({', '.join(roles)})")
+    context=[("Observation",o.number),("Active configuration",c.name),
+             ("Catalog",o.cat.name),("Assigned configurations",", ".join(assignments) or "Not assigned"),
+             ("Catalog state","Staged edits in memory" if sid in o.cat.changed else "As loaded from APTX")]
+    return context,[(h,row.get(h,"")) for h in o.cat.header]
+
+
+def plot_cutout(ax,data,extent,sid,ta_guides=False):
+    """Image-native axes with catalog location and optional illustrative TA guides."""
+    from matplotlib.patches import Rectangle,Circle
+    vmin,vmax=_scale_image(data)
+    ax.clear()
+    ax.imshow(data,extent=extent,origin="lower",cmap="gray",vmin=vmin,vmax=vmax)
+    if ta_guides:
+        ax.add_patch(Rectangle((-1.6,-1.6),3.2,3.2,fill=False,edgecolor="#31c9d2",lw=1.1))
+        ax.add_patch(Circle((0,0),.15,fill=False,edgecolor="#ffd166",lw=1.1))
+    else:
+        # An open crosshair keeps the catalog centroid visible on compact galaxies.
+        ax.scatter([0],[0],marker="+",s=90,c="#ffd166",linewidths=1.1)
+    ax.set(xlabel="Image x offset (arcsec)",ylabel="Image y offset (arcsec)",
+           title=f"Source {sid} · catalog position at (0, 0)")
+
+
+def show_source_cutout(root,image,o,c,sid,ta_guides=False):
+    """Read-only shared science / reference inspector; no scan or approval needed."""
+    import tkinter as tk
+    from tkinter import ttk,messagebox
+    from matplotlib.figure import Figure
+    from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg,NavigationToolbar2Tk
+
+    context,fields=source_metadata(o,c,sid)
+    row=dict(fields)
+    ra,dec=m.finite(row.get("RA")),m.finite(row.get("DEC"))
+    if not np.isfinite([ra,dec]).all():
+        raise ValueError(f"Source {sid} has invalid catalog RA/Dec")
+    # Read the initial image before creating the window. If outside the
+    # footprint (or no valid pixels), report the error without an empty window.
+    cut=image.cutout(ra,dec)
+    _scale_image(cut[0])
+    win=tk.Toplevel(root);win.title(f"Source {sid} — Obs {o.number} / {c.name}")
+    win.geometry("1000x620")
+    bar=ttk.Frame(win,padding=6);bar.pack(fill="x")
+    size=tk.StringVar(win,value="4")
+    guide=tk.BooleanVar(win,value=ta_guides)
+    ttk.Label(bar,text="Cutout width (arcsec)").pack(side="left")
+    width=ttk.Combobox(bar,textvariable=size,values=["2","4","6","8","12","20","30"],width=5)
+    width.pack(side="left",padx=4)
+    label=tk.StringVar(win,value=f"{image.path.name} (HDU {image.index})")
+    ttk.Label(win,textvariable=label,padding=(6,0,6,3),wraplength=900).pack(fill="x")
+    pane=ttk.Panedwindow(win,orient="horizontal");pane.pack(fill="both",expand=True,padx=6,pady=4)
+    left=ttk.Frame(pane);right=ttk.Frame(pane)
+    pane.add(left,weight=3);pane.add(right,weight=2)
+    fig=Figure(figsize=(5.5,5));ax=fig.add_subplot()
+    canvas=FigureCanvasTkAgg(fig,master=left)
+    nav=NavigationToolbar2Tk(canvas,left,pack_toolbar=False);nav.update();nav.pack(side="bottom",fill="x")
+    canvas.get_tk_widget().pack(fill="both",expand=True)
+    def draw():
+        plot_cutout(ax,*cut,sid,guide.get())
+        fig.tight_layout();canvas.draw_idle()
+    def resize(*_):
+        nonlocal cut
+        try:
+            new=image.cutout(ra,dec,float(size.get()))
+            _scale_image(new[0]);cut=new;draw()
+        except Exception as exc:messagebox.showerror("Source cutout",str(exc),parent=win)
+    ttk.Button(bar,text="Apply",command=resize).pack(side="left",padx=2)
+    width.bind("<Return>",resize);width.bind("<<ComboboxSelected>>",resize)
+    ttk.Checkbutton(bar,text="TA guides",variable=guide,command=draw).pack(side="left",padx=6)
+    ttk.Label(right,text="Catalog parameters",font=("",12,"bold")).pack(anchor="w",pady=(0,4))
+    ttk.Label(right,text="Read-only snapshot of the selected source.",wraplength=350).pack(anchor="w")
+    tableframe=ttk.Frame(right);tableframe.pack(fill="both",expand=True,pady=4)
+    table=ttk.Treeview(tableframe,columns=("parameter","value"),show="headings",selectmode="browse")
+    table.heading("parameter",text="Parameter");table.heading("value",text="Value")
+    table.column("parameter",width=160,minwidth=120,stretch=False)
+    table.column("value",width=260,minwidth=180)
+    vs=ttk.Scrollbar(tableframe,orient="vertical",command=table.yview)
+    hs=ttk.Scrollbar(tableframe,orient="horizontal",command=table.xview)
+    table.configure(yscrollcommand=vs.set,xscrollcommand=hs.set)
+    table.grid(row=0,column=0,sticky="nsew");vs.grid(row=0,column=1,sticky="ns")
+    hs.grid(row=1,column=0,sticky="ew");tableframe.rowconfigure(0,weight=1);tableframe.columnconfigure(0,weight=1)
+    for k,v in [*context,*fields]:table.insert("","end",values=(k,v if v!="" else "(blank)"))
+    def copy_fields():
+        win.clipboard_clear()
+        win.clipboard_append("\n".join(f"{k}\t{v}" for k,v in [*context,*fields]))
+    ttk.Button(right,text="Copy parameters",command=copy_fields).pack(anchor="w")
+    ttk.Label(win,text="Yellow marker = catalog RA/Dec. TA guides: illustrative 3.2 arcsec box / "
+              "0.3 arcsec diameter in image-native axes, not flight stamps. Catalog values are shown "
+              "as stored, with no unit conversion.",wraplength=920,padding=5).pack(fill="x")
+    draw()
+    return win
+
 def build_tab(parent,root,current,operability,send_to_optimizer,save_pool=None):
     import tkinter as tk
     from tkinter import ttk,messagebox,simpledialog
@@ -334,7 +440,7 @@ def build_tab(parent,root,current,operability,send_to_optimizer,save_pool=None):
     from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg,NavigationToolbar2Tk
 
     state={"result":None,"context":None,"approval_context":None,"approved":None,
-           "selected":None,"image":None,"background":None,"busy":False,"cutwin":None}
+           "selected":None,"image":None,"background":None,"busy":False}
     binvar=tk.StringVar(value="all");pointvar=tk.StringVar(value="1")
     fwhmvar=tk.StringVar(value=".20");unitvar=tk.StringVar(value="arcsec")
     scalevar=tk.StringVar(value=".03");unknownvar=tk.BooleanVar(value=True)
@@ -566,7 +672,7 @@ def build_tab(parent,root,current,operability,send_to_optimizer,save_pool=None):
     def load_image():
         from local_file_browser import browse_fits
         p=browse_fits(root,initial=state["image"].path if state["image"] else None)
-        if p:load_image_path(p)
+        if p:return load_image_path(p)
     def enter_image_path():
         p=simpledialog.askstring("FITS image path",
             "Paste the full FITS filename (without surrounding quotes):",
@@ -585,32 +691,25 @@ def build_tab(parent,root,current,operability,send_to_optimizer,save_pool=None):
         image_label.set(f"{img.path.name} (HDU {img.index})")
         if state["result"] is not None:
             try:state["background"]=img.backdrop(state["result"])
-            except Exception as exc:status.set(f"FITS loaded for cutouts; backdrop unavailable: {exc}");refresh_plot();return
+            except Exception as exc:status.set(f"FITS loaded for cutouts; backdrop unavailable: {exc}");refresh_plot();return img
         status.set(f"Loaded FITS image HDU {img.index}; select a candidate and Cutout.")
         refresh_plot()
+        return img
+    def open_source(sid,ta_guides=False):
+        o,c=current()
+        if sid not in o.cat.rows:raise ValueError("Select a catalog source first")
+        if state["image"] is None:
+            load_image()
+            if state["image"] is None:return
+        return show_source_cutout(root,state["image"],o,c,sid,ta_guides)
     def cutout():
-        if state["image"] is None:raise ValueError("Load a celestial-WCS FITS mosaic first")
         r=state["result"];sid=state["selected"]
         if r is None or sid is None:raise ValueError("Select a candidate first")
-        x=r.by_id[sid];data,extent=state["image"].cutout(x.ra,x.dec)
-        vmin,vmax=_scale_image(data)
-        win=tk.Toplevel(root);win.title(f"Reference candidate {sid} — FITS cutout")
-        f=Figure(figsize=(4.5,4.4));axis=f.add_subplot()
-        axis.imshow(data,extent=extent,origin="lower",cmap="gray",vmin=vmin,vmax=vmax)
-        from matplotlib.patches import Rectangle,Circle
-        axis.add_patch(Rectangle((-1.6,-1.6),3.2,3.2,fill=False,edgecolor="#31c9d2",lw=1.1))
-        axis.add_patch(Circle((0,0),.15,fill=False,edgecolor="#ffd166",lw=1.1))
-        axis.set(xlabel="Image x offset (arcsec)",ylabel="Image y offset (arcsec)",
-                 title=f"ID {sid} · 3.2 arcsec box / 0.3 arcsec diameter guide")
-        f.tight_layout()
-        cv=FigureCanvasTkAgg(f,master=win);cv.get_tk_widget().pack(fill="both",expand=True);cv.draw()
-        NavigationToolbar2Tk(cv,win).update()
-        ttk.Label(win,text="Image-native pixel axes; guides are illustrative, not rotated MSATA postage stamps.",
-                  wraplength=500).pack(padx=4,pady=3)
+        open_source(sid,ta_guides=True)
     table.bind("<<TreeviewSelect>>",select)
     canvas.mpl_connect("button_press_event",click)
     for v in (binvar,pointvar,fwhmvar,unitvar,scalevar,unknownvar,strictvar,guardvar,edgevar,magvar,nearvar):
         v.trace_add("write",invalidate)
     for v in (quadrantvar,viewvar,searchvar):v.trace_add("write",redraw_table)
     placeholder()
-    return refresh,load_image_path
+    return refresh,load_image_path,load_image,open_source

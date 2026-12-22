@@ -1880,6 +1880,10 @@ def run_gui(project,coords="sky",overlays=None,only=None,wave_model=None,target_
     skyframe=ttk.Frame(nb);maskframe=ttk.Frame(nb);overviewframe=ttk.Frame(nb);coverageframe=ttk.Frame(nb)
     msataframe=ttk.Frame(nb);finderframe=ttk.Frame(nb)
     nb.add(skyframe,text="Targets");nb.add(overviewframe,text="Mask overview");nb.add(maskframe,text="Shutter editor");nb.add(coverageframe,text="Wavelength coverage");nb.add(msataframe,text="MSATA optimizer");nb.add(finderframe,text="Reference finder")
+    target_image_bar=ttk.Frame(skyframe,padding=5);target_image_bar.pack(fill="x")
+    ttk.Button(target_image_bar,text="Load FITS…",command=lambda:action(choose_shared_image)).pack(side="left")
+    ttk.Button(target_image_bar,text="Source cutout…",command=lambda:action(show_selected_cutout)).pack(side="left",padx=5)
+    ttk.Label(target_image_bar,text="Select any source on the map or enter its catalog ID.").pack(side="left",padx=5)
     sf=Figure(figsize=(7,6));sc=FigureCanvasTkAgg(sf,master=skyframe);st=NavigationToolbar2Tk(sc,skyframe,pack_toolbar=False);st.update();st.pack(side="bottom",fill="x");sc.get_tk_widget().pack(fill="both",expand=True)
     mf=Figure(figsize=(8,6));mc=FigureCanvasTkAgg(mf,master=maskframe);mt=NavigationToolbar2Tk(mc,maskframe,pack_toolbar=False);mt.update();mt.pack(side="bottom",fill="x");mc.get_tk_widget().pack(fill="both",expand=True)
     of=Figure(figsize=(8,7));oc=FigureCanvasTkAgg(of,master=overviewframe);ot=NavigationToolbar2Tk(oc,overviewframe,pack_toolbar=False);ot.update();ot.pack(side="bottom",fill="x");oc.get_tk_widget().pack(fill="both",expand=True)
@@ -1998,7 +2002,7 @@ def run_gui(project,coords="sky",overlays=None,only=None,wave_model=None,target_
     def send_to_optimizer(ids,point,bin_name,settings):
         nb.select(msataframe)
         load_msata_pool(ids,point,bin_name,settings)
-    refresh_finder,load_finder_image=build_finder(finderframe,root,current,lambda:overlays.operability,send_to_optimizer,save_reference_pool)
+    refresh_finder,load_finder_image,load_shared_image,open_source_cutout=build_finder(finderframe,root,current,lambda:overlays.operability,send_to_optimizer,save_reference_pool)
     def redraw(*_):
         o,c=current()
         if o.number not in state["geom"]:state["geom"][o.number]=observation_geometry(o)
@@ -2025,6 +2029,16 @@ def run_gui(project,coords="sky",overlays=None,only=None,wave_model=None,target_
         if key not in o.cat.rows:raise ValueError(f"ID {key} not found")
         r=o.cat.rows[key];state["selected"]=key;weight.set(r.get("Weight",""));ref.set(o.cat.ref(r));k=o.cat.mag_key(BINS[binvar.get()][0]);mag.set(r.get(k,"") if k else "")
         message.set(f"ID {key}: RA {r['RA']}, Dec {r['DEC']}; "+("assigned in active config" if key in c.targets else "not assigned in active config"));redraw()
+    def choose_shared_image():
+        img=load_shared_image()
+        if img is not None:message.set(f"Loaded {img.path.name} (HDU {img.index}) for science and reference cutouts.")
+    def show_selected_cutout():
+        # Resolve the ID in the CURRENT observation, independently of MSATA
+        # scans, morphology, magnitude or reference flags.
+        o,c=current();key=sid.get().strip()
+        if key not in o.cat.rows:raise ValueError(f"Source ID {key!r} not found; select a catalog source")
+        if state["selected"]!=key:select_id()
+        open_source_cutout(key)
     def click_sky(event):
         if st.mode or event.inaxes is None or state["sky"] is None or event.xdata is None:return
         ax,x,y,keys=state["sky"]
@@ -2032,6 +2046,7 @@ def run_gui(project,coords="sky",overlays=None,only=None,wave_model=None,target_
         distances=np.hypot(x-event.xdata,y-event.ydata);i=int(np.argmin(distances))
         if distances[i]>5:return
         sid.set(keys[i]);action(select_id)
+        if event.dblclick:action(show_selected_cutout)
     def save_source():
         o,_=current()
         if state["selected"]!=sid.get().strip():raise ValueError("First select the source using Find")
@@ -2079,13 +2094,17 @@ def run_gui(project,coords="sky",overlays=None,only=None,wave_model=None,target_
     ttk.Label(right,textvariable=info,justify="left",wraplength=340).pack(anchor="w",pady=5)
     ttk.Separator(right).pack(fill="x",pady=7)
     ttk.Label(right,text="Catalog source",style="Title.TLabel").pack(anchor="w")
-    row=ttk.Frame(right);row.pack(fill="x",pady=3);ttk.Entry(row,textvariable=sid,width=13).pack(side="left");ttk.Button(row,text="Find",command=lambda:action(select_id)).pack(side="left",padx=4)
+    row=ttk.Frame(right);row.pack(fill="x",pady=3)
+    source_entry=ttk.Entry(row,textvariable=sid,width=13);source_entry.pack(side="left")
+    source_entry.bind("<Return>",lambda event:action(select_id))
+    ttk.Button(row,text="Find",command=lambda:action(select_id)).pack(side="left",padx=4)
     row=ttk.Frame(right);row.pack(fill="x");ttk.Label(row,text="Weight").pack(side="left");ttk.Entry(row,textvariable=weight,width=10).pack(side="left",padx=5)
     ttk.Checkbutton(right,text="Reference candidate",variable=ref).pack(anchor="w")
     row=ttk.Frame(right);row.pack(fill="x");ttk.Label(row,text="Selected TA-band mag").pack(side="left");ttk.Entry(row,textvariable=mag,width=8).pack(side="left",padx=4)
     sourcebuttons=ttk.Frame(right);sourcebuttons.pack(fill="x",pady=3)
     ttk.Button(sourcebuttons,text="Stage source edit",command=lambda:action(save_source)).pack(side="left",expand=True,fill="x")
     ttk.Button(sourcebuttons,text="Wavelength coverage",command=lambda:action(show_coverage)).pack(side="left",expand=True,fill="x",padx=(4,0))
+    ttk.Button(right,text="Source cutout…",command=lambda:action(show_selected_cutout)).pack(fill="x",pady=(0,3))
     row=ttk.Frame(right);row.pack(fill="x");ttk.Radiobutton(row,text="Science",variable=mode,value="science",command=redraw).pack(side="left");ttk.Radiobutton(row,text="MSATA",variable=mode,value="reference",command=redraw).pack(side="left")
     ttk.Separator(right).pack(fill="x",pady=7)
     ttk.Label(right,text="Draft shutter edit",style="Title.TLabel").pack(anchor="w")

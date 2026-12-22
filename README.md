@@ -1,4 +1,4 @@
-# MSA Planner — v0.5.0.dev6 (MSATA optimizer development branch)
+# MSA Planner — v0.5.0.dev7 (MSATA optimizer development branch)
 Python desktop diagnostic and draft-mask editor for JWST NIRSpec MOS projects.
 
 ![Example MSA mask with failed shutters, spectral-overlap guides, fixed slits and source-specific wavelength coverage](examples/preview.png)
@@ -59,7 +59,7 @@ an embedded catalog and contain the active assignments. A separate primary
 and filler catalog is not safely supported. Verify the parent catalog and
 reference flags in APT before saving or using the optimized reference pool.
 
-## Reference Candidate Finder (development version 0.5.0.dev6)
+## Reference Candidate Finder (development version 0.5.0.dev7)
 
 The new **Reference finder** tab searches the entire ingested APT catalog
 (not only Reference=true rows). It does not detect new sources outside the
@@ -126,6 +126,29 @@ pixel axes (not the rotated flight TA stamp). No imaging is uploaded or
 embedded in the APTX. Visual inspection is not a photometric or astrometric
 measurement; use a correctly registered mosaic.
 
+### Science target cutouts and catalog parameters
+
+The same FITS mosaic can be used for **any** source in the active observation's
+embedded parent catalog, whether or not it is assigned to a science slitlet,
+flagged as a reference, or eligible for TA. No finder scan is required.
+
+1. Open **Targets** and load the mosaic with **Load FITS…** (or reuse the
+   image already loaded in Reference finder / with `--finder-fits`).
+2. Click a science target in the map, or enter its exact catalog ID in
+   **Catalog source** and press **Find**. Click **Source cutout…** or
+   double-click a source in the Targets map.
+3. The inspector shows the WCS-centered image alongside **every embedded
+   catalog column** (e.g., redshift, weight, magnitudes, FWHM, R50, ellipticity,
+   stellarity), plus primary/filler assignments in each configuration.
+   Change the cutout width (0.3–30 arcsec), pan/zoom, toggle the optional
+   illustrative TA guides, or copy the parameter table. The same panel is
+   available through **Cutout…** in Reference finder, with TA guides on by default.
+
+Values are read-only snapshots of the in-memory catalog, including any explicit
+staged edits, in their original units/format. Parameters absent from the APTX
+are not invented or fetched from an external catalog. Neither viewing an image
+nor copying its parameters edits the science mask, reference flags or APTX.
+
 The review list can be exported to a separate CSV (not an APT import catalog),
 or generated without the GUI:
 
@@ -143,7 +166,7 @@ No newly discovered candidates are automatically approved.
 
 ## Experimental geometry-based MSATA optimizer
 
-This feature is on `feature/msata-optimizer` (development version 0.5.0.dev6).
+This feature is on `feature/msata-optimizer` (development version 0.5.0.dev7).
 It proposes a reference-object subset **without changing the science pointing,
 science allocation, commanded shutters, or slitlet groups**. It does not
 regenerate an APT acquisition configuration or simulate the flight algorithm.

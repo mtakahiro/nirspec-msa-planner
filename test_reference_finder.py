@@ -123,6 +123,46 @@ class TestReferenceFinder(unittest.TestCase):
         names={p.name for p,_ in directory_entries(self.base,fits_only=False,show_hidden=True)}
         self.assertTrue({"readme.txt",".hidden.fits",".hidden_folder"}<=names)
 
+    def test_source_inspector_all_fields_and_assignment_is_read_only(self):
+        sid=self.ids[2]  # Extended, unapproved science source: no TA restrictions.
+        # A user-defined catalog field must be shown verbatim, along with APT ones.
+        self.o.cat.header.extend(["FWHM","Redshift","Extra parameter"])
+        self.o.cat.rows[sid].update({"Redshift":"5.772616","Extra parameter":"custom text"})
+        self.o.configs["c2"].primary.remove(sid)
+        self.o.configs["c2"].filler.add(sid)
+        before={k:dict(v) for k,v in self.o.cat.rows.items()}
+        changes=set(self.o.cat.changed)
+        masks={k:set(v.current) for k,v in self.o.configs.items()}
+        raw=self.project.path.read_bytes()
+        context,fields=f.source_metadata(self.o,self.c,sid)
+        self.assertEqual([k for k,v in fields],self.o.cat.header)
+        self.assertEqual(dict(fields)["Redshift"],"5.772616")
+        self.assertEqual(dict(fields)["Extra parameter"],"custom text")
+        self.assertEqual(dict(context)["Assigned configurations"],"c1 (primary), c2 (filler)")
+        self.assertEqual(dict(context)["Catalog state"],"As loaded from APTX")
+        self.assertEqual(dict(f.source_metadata(self.o,self.c,self.ids[0])[0])["Catalog state"],
+                         "Staged edits in memory")
+        with self.assertRaises(ValueError):f.source_metadata(self.o,self.c,"absent")
+        self.assertEqual(self.o.cat.rows,before)
+        self.assertEqual(self.o.cat.changed,changes)
+        self.assertEqual({k:set(v.current) for k,v in self.o.configs.items()},masks)
+        self.assertEqual(self.project.path.read_bytes(),raw)
+
+    def test_unassigned_source_inspector_and_cutout_plot(self):
+        sid=self.ids[1]
+        for cfg in self.o.configs.values():cfg.primary.discard(sid)
+        context,fields=f.source_metadata(self.o,self.c,sid)
+        self.assertEqual(dict(context)["Assigned configurations"],"Not assigned")
+        fig=Figure();FigureCanvasAgg(fig);ax=fig.add_subplot()
+        data=np.arange(100,dtype=float).reshape(10,10)
+        f.plot_cutout(ax,data,(-2,2,-2,2),sid)
+        self.assertEqual(len(ax.images),1)
+        self.assertEqual(len(ax.patches),0)
+        self.assertIn(sid,ax.get_title());fig.canvas.draw()
+        f.plot_cutout(ax,data,(-2,2,-2,2),sid,ta_guides=True)
+        self.assertEqual(len(ax.patches),2)
+        fig.canvas.draw()
+
     def test_image_scale(self):
         self.assertEqual(f._scale_image(np.ones((3,3)))[0],1)
         with self.assertRaises(ValueError):f._scale_image(np.full((2,2),np.nan))
