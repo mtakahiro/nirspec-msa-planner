@@ -132,6 +132,59 @@ class TestIntegration(unittest.TestCase):
         self.assertFalse(rows[0].eligible)
         self.assertIn("brighter/equal catalog neighbor in TA box",rows[0].reasons)
 
+    def test_manual_override_keeps_failure_reason_and_hard_limits(self):
+        r=a.screen(self.o,self.c,m.DEFAULT_BIN,self.settings,self.map)
+        q,d,s=r[0].shutter
+        self.map.reason[q-1,s-1,d-1]=1
+        self.o.cat.edit(self.ids[1],1000,True,99)
+        self.o.cat.edit(self.ids[2],1000,True,25)
+        rows=a.screen(self.o,self.c,m.DEFAULT_BIN,self.settings,self.map)
+        self.assertFalse(rows[0].eligible);self.assertFalse(rows[1].eligible);self.assertFalse(rows[2].eligible)
+        result=a.allow_screened(rows,self.ids[:3])
+        self.assertTrue(result[0].eligible);self.assertTrue(result[0].overridden)
+        self.assertEqual(result[0].reasons,rows[0].reasons)
+        self.assertFalse(result[1].eligible);self.assertFalse(result[1].overridden)
+        self.assertTrue(result[2].eligible);self.assertTrue(result[2].overridden)
+        self.assertIn("outside magnitude",str(result[2].reasons))
+        with self.assertRaises(ValueError):a.allow_screened(rows,["missing"])
+        result=a.optimize(self.o,self.c,self.map,bin_name=m.DEFAULT_BIN,settings=self.settings,
+                          overrides={m.DEFAULT_BIN:{self.ids[0],self.ids[2]}})[0]
+        self.assertEqual(result.eligible,4)
+        self.assertIn("Manual screen overrides",a.summary(result))
+
+    def test_direct_save_approved_pool_even_without_optimized_subset(self):
+        # Fresh project: ensure approvals have never been staged.
+        p=m.Project(self.path);o=p.obs["1"];cat=o.cat
+        old={k:dict(r) for k,r in cat.rows.items()}
+        new_ids={k for k,r in cat.rows.items() if not cat.ref(r)}
+        self.assertTrue(new_ids)
+        chosen={next(iter(new_ids))}
+        self.assertFalse(cat.changed)
+        out=self.base/"pool.aptx"
+        dest,n=a.save_reference_aptx(p,cat,out,chosen)
+        self.assertEqual(dest,out);self.assertEqual(n,1)
+        new=m.Project(dest)
+        for k,r in old.items():
+            actual=new.obs["1"].cat.rows[k]
+            self.assertEqual({h:v for h,v in r.items() if h!="Reference"},
+                             {h:v for h,v in actual.items() if h!="Reference"})
+            self.assertEqual(cat.ref(actual),cat.ref(r) or k in chosen)
+        for k,c in o.configs.items():
+            post=new.obs["1"].configs[k]
+            self.assertEqual((c.original,c.targets,c.points,c.slitlets),(post.original,post.targets,post.points,post.slitlets))
+        # Same flags on a reloaded file: new copy rather than a no-edits error.
+        cat2=new.obs["1"].cat
+        copy_dest=self.base/"unchanged.aptx"
+        _,n=a.save_reference_aptx(new,cat2,copy_dest,chosen)
+        self.assertEqual(n,0);self.assertFalse(cat2.changed)
+        with zipfile.ZipFile(out) as z,zipfile.ZipFile(copy_dest) as zz:
+            self.assertEqual(z.namelist(),zz.namelist())
+            self.assertTrue(all(z.read(k)==zz.read(k) for k in z.namelist()))
+        # Failed save leaves no flag change behind.
+        before={k:dict(r) for k,r in cat2.rows.items()}
+        with self.assertRaises(ValueError):a.save_reference_aptx(new,cat2,out,new_ids,replace=True)
+        self.assertEqual(cat2.rows,before);self.assertFalse(cat2.changed)
+
     def test_optimization_plot_export_no_science_changes(self):
         # A sixth reference, present in catalog but excluded by explicit pool.
         r=self.o.cat.rows[self.ids[0]]

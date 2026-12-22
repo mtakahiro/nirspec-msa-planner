@@ -327,7 +327,7 @@ def plot_map(ax,result,approved=(),selected=None,visible=None,backdrop=None):
     if handles:ax.legend(loc="upper center",bbox_to_anchor=(.5,-.12),ncol=2,fontsize=7,frameon=False)
 
 
-def build_tab(parent,root,current,operability,send_to_optimizer):
+def build_tab(parent,root,current,operability,send_to_optimizer,save_pool=None):
     import tkinter as tk
     from tkinter import ttk,messagebox,simpledialog
     from matplotlib.figure import Figure
@@ -413,6 +413,8 @@ def build_tab(parent,root,current,operability,send_to_optimizer):
     footer=ttk.Frame(parent,padding=(5,2));footer.pack(fill="x")
     ttk.Button(footer,text="Export review CSV…",command=lambda:action(export)).pack(side="left",padx=3)
     ttk.Button(footer,text="Reset approvals",command=lambda:action(reset)).pack(side="left",padx=3)
+    if save_pool is not None:
+        ttk.Button(footer,text="Save approved APTX…",command=lambda:action(save_direct)).pack(side="left",padx=3)
     ttk.Button(footer,text="Optimize approved pool →",command=lambda:action(transfer)).pack(side="right",padx=3)
 
     def detail(text):
@@ -545,6 +547,16 @@ def build_tab(parent,root,current,operability,send_to_optimizer):
         # parameters, plus the entire explicit vetted pool. It still optimizes
         # geometry; approval alone does not select any shutters or flags.
         send_to_optimizer(ids,r.pointing_index,r.bin_name,r.screening_settings)
+    def save_direct():
+        r=state["result"]
+        if r is None:raise ValueError("Scan catalog and approve candidates first")
+        o,c=current()
+        ids=set(state["approved"])
+        if not ids:raise ValueError("No approved references to save")
+        # Approval was explicit in the finder. Even when no approved object
+        # passes this particular bin, the user may want to save the pool.
+        if ids-r.by_id.keys():raise ValueError("Unknown approved reference ID")
+        save_pool(o.cat,ids,False,"approved Reference Finder pool")
     def export():
         r=state["result"]
         if r is None:raise ValueError("Scan first")

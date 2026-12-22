@@ -315,14 +315,41 @@ class Project:
         if not self.obs: raise ValueError("No MOS observations found")
         unknown=set(self.catalog_map)-self.obs.keys()
         if unknown:raise ValueError(f"Catalog mapping refers to unknown MOS observation(s): {', '.join(sorted(unknown))}")
-    def export_aptx(self,dest):
-        """Only catalog edits. Preserve unchanged ZIP member contents byte-for-byte."""
+    def export_aptx(self,dest,allow_unchanged=False):
+        """Only catalog edits. Preserve unchanged ZIP member contents byte-for-byte.
+
+        An explicit reference-pool save may write an identical copy when the
+        requested flags are already set. Do not mutate the input XML in memory.
+        """
         dest=Path(dest).resolve()
         if dest==self.path or dest.exists():raise ValueError("Choose a NEW destination, not the input or an existing file")
-        if not any(c.changed for c in self.catalogs.values()):raise ValueError("No catalog edits to save")
-        for c in self.catalogs.values():
-            if c.changed:c.node.text=c.csv_text()
-        payload=ET.tostring(self.root,encoding="UTF-8",xml_declaration=True)
+        dirty=any(c.changed for c in self.catalogs.values())
+        if not dirty and not allow_unchanged:raise ValueError("No catalog edits to save. Approving or optimizing is a preview; use Save references APTX in the MSATA optimizer to write the approved pool.")
+        payload=self.original_xml
+        if dirty:
+            # APT uses many nested namespace declarations. Re-serializing an
+            # entire lxml tree can change these and drop leading comments.
+            # Replace only verified CatalogAsCsv text spans in the UTF-8
+            # original proposal; everything else remains byte-for-byte exact.
+            from xml.sax.saxutils import escape
+            pattern=rb"<(?P<tag>(?:[\w.-]+:)?CatalogAsCsv)(?:\s[^<>]*?)?>(?P<body>.*?)</(?P=tag)\s*>"
+            spans=list(re.finditer(pattern,payload,re.S))
+            nodes=descendants(self.root,"Catalog")
+            if len(spans)!=len(nodes):
+                raise ValueError("Cannot locate all embedded CatalogAsCsv text spans safely")
+            edits=[]
+            for match,e in zip(spans,nodes):
+                c=self.catalogs[val(e,"Name")]
+                # Independently decode the raw XML character data, rejecting
+                # nested markup or mismatched catalog order.
+                raw=ET.fromstring(b"<csv>"+match.group("body")+b"</csv>",
+                    parser=ET.XMLParser(resolve_entities=False,no_network=True,huge_tree=True))
+                if len(raw) or raw.text!=c.node.text:
+                    raise ValueError(f"Cannot verify embedded CSV span for {c.name}")
+                if c.changed:
+                    edits.append((match.start("body"),match.end("body"),escape(c.csv_text()).encode("utf-8")))
+            for start,end,data in reversed(edits):
+                payload=payload[:start]+data+payload[end:]
         created=False
         try:
             with zipfile.ZipFile(self.path) as zin,zipfile.ZipFile(dest,"x") as zout:
@@ -332,6 +359,16 @@ class Project:
             check=Project(dest,self.catalog_map)
             for name,c in self.catalogs.items():
                 if c.rows!=check.catalogs[name].rows:raise ValueError(f"Round-trip catalog verification failed for {name}")
+            # Verify all non-catalog XML, including TA metadata, is unmodified.
+            def without_csv(xml):
+                root=ET.fromstring(xml,parser=ET.XMLParser(resolve_entities=False,no_network=True,huge_tree=True))
+                for e in descendants(root,"CatalogAsCsv"):e.text=None
+                return ET.tostring(root,method="c14n",with_comments=True)
+            if without_csv(self.original_xml)!=without_csv(check.original_xml):
+                raise ValueError("Unexpected change outside embedded catalog CSV")
+            with zipfile.ZipFile(self.path) as a,zipfile.ZipFile(dest) as b:
+                if a.namelist()!=b.namelist() or any(a.read(n)!=b.read(n) for n in a.namelist() if n!=self.xml_name):
+                    raise ValueError("Unexpected change to a non-proposal archive entry")
             for no,o in self.obs.items():
                 for cn,c in o.configs.items():
                     co=check.obs[no].configs[cn]
@@ -1932,13 +1969,36 @@ def run_gui(project,coords="sky",overlays=None,only=None,wave_model=None,target_
     def after_msata_stage(n):
         message.set(f"Staged {n} reference-only flag changes. Save a new catalog APTX and validate in APT.")
         redraw()
+    def save_reference_pool(cat, ids, replace=False, label="approved reference pool"):
+        from msata_optimizer import pool_updates, save_reference_aptx
+        updates=pool_updates(cat,ids,replace)
+        shared=[o.number for o in project.obs.values() if o.cat is cat]
+        n_add=sum(updates.values());n_remove=len(updates)-n_add
+        if not messagebox.askyesno("Save references to new APTX",
+            f"Save {label} to catalog {cat.name}?\n"
+            f"Reference flags: {n_add} become true; {n_remove} become false.\n"
+            f"Used by observations {', '.join(shared)}. "
+            "Other staged catalog edits are also saved. Existing science masks, weights (unless already edited), "
+            "and pointing/TA metadata are unchanged. APT must still validate/select acquisition objects."
+            + ("\nNo new flag changes are needed; a new copy will still be saved." if not updates else ""),parent=root):return None
+        dest=file_dialog("asksaveasfilename",parent=root,defaultextension=".aptx",
+            initialdir=str(project.path.parent),initialfile=project.path.stem+"_msata_refs.aptx",
+            filetypes=[("APTX","*.aptx")])
+        if not dest:return None
+        if not Path(dest).suffix:dest+=".aptx"
+        out,n=save_reference_aptx(project,cat,dest,ids,replace)
+        redraw()
+        message.set(f"Saved {out} — {n} new Reference flag changes; science masks verified.")
+        messagebox.showinfo("Reference APTX saved",f"Saved: {out}\n{n} new Reference flag changes. "
+            "Reopen this copy in APT and verify MSATA selection. Acquisition metadata has not been regenerated.",parent=root)
+        return out
     refresh_msata,load_msata_pool=build_tab(msataframe,root,current,lambda:overlays.operability,
-        project,after_msata_stage,lambda:nb.select(finderframe))
+        project,after_msata_stage,lambda:nb.select(finderframe),save_reference_pool)
     from reference_finder import build_tab as build_finder
     def send_to_optimizer(ids,point,bin_name,settings):
         nb.select(msataframe)
         load_msata_pool(ids,point,bin_name,settings)
-    refresh_finder,load_finder_image=build_finder(finderframe,root,current,lambda:overlays.operability,send_to_optimizer)
+    refresh_finder,load_finder_image=build_finder(finderframe,root,current,lambda:overlays.operability,send_to_optimizer,save_reference_pool)
     def redraw(*_):
         o,c=current()
         if o.number not in state["geom"]:state["geom"][o.number]=observation_geometry(o)
@@ -1952,8 +2012,9 @@ def run_gui(project,coords="sky",overlays=None,only=None,wave_model=None,target_
         refresh_msata()
         refresh_finder()
         eligible=sum(o.cat.eligible(r,binvar.get()) for r in o.cat.rows.values())
+        pending=sum(len(cat.changed) for cat in project.catalogs.values())
         hi={key for key,r in o.cat.rows.items() if finite(r.get("Weight"),0)>=1000}
-        info.set(f"{o.label}\n{len(o.cat.rows)} catalog objects\n{len(c.targets)} assigned IDs in {c.name}\n{len(o.target_union())} assigned across observation\n{len(hi-o.target_union())} high-weight IDs unassigned (full catalog)\n{eligible} photometric candidates (full catalog)\nMSATA selection: {o.refs or 'blank'}\nDraft shutters +{len(c.current-c.original)} / −{len(c.original-c.current)}")
+        info.set(f"{o.label}\n{len(o.cat.rows)} catalog objects\n{len(c.targets)} assigned IDs in {c.name}\n{len(o.target_union())} assigned across observation\n{len(hi-o.target_union())} high-weight IDs unassigned (full catalog)\n{eligible} photometric candidates (full catalog)\nMSATA selection: {o.refs or 'blank'}\nStaged catalog rows: {pending}\nDraft shutters +{len(c.current-c.original)} / −{len(c.original-c.current)}")
         warnings.configure(state="normal");warnings.delete("1.0","end");warnings.insert("1.0","\n\n".join(o.warnings()) or "No parser-level warnings.");warnings.configure(state="disabled")
     def change_obs(*_):
         o=project.obs[obsvar.get()];cb["values"]=list(o.configs);cfgvar.set(next(iter(o.configs)));state["selected"]=None;sid.set("");weight.set("");mag.set("");ref.set(False)
@@ -1995,6 +2056,9 @@ def run_gui(project,coords="sky",overlays=None,only=None,wave_model=None,target_
     def reset():
         _,c=current();c.reset();redraw()
     def save_apt():
+        if not any(cat.changed for cat in project.catalogs.values()):
+            messagebox.showinfo("No staged catalog edits", "Finder approvals and optimizer results are previews, not catalog edits. Use Save references APTX in either tab, or stage a source edit first.",parent=root)
+            return
         if not messagebox.askyesno("Catalog-only APTX","Save catalog weight/reference/magnitude edits to a NEW APTX? Draft shutters are NOT included. Replan and validate the modified catalog in APT.",parent=root):return
         p=file_dialog("asksaveasfilename",parent=root,defaultextension=".aptx",initialfile=project.path.stem+"_catalog_edit.aptx",filetypes=[("APTX","*.aptx")])
         if p:project.export_aptx(p);message.set(f"Saved catalog-only APTX: {p}")

@@ -8,7 +8,7 @@ from __future__ import annotations
 import csv
 import itertools
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -56,6 +56,7 @@ class Candidate:
     reasons: tuple[str, ...]
     warnings: tuple[str, ...]
     reference: bool
+    overridden: bool = False  # explicit, geometry-only screening override
 
 
 @dataclass(frozen=True)
@@ -233,6 +234,20 @@ def screen(o, c, bin_name, settings, operability, point_index=1,
     return candidates
 
 
+def allow_screened(candidates, ids):
+    """Re-admit reviewed failures for geometry trials, preserving all reasons.
+    Missing magnitudes and invalid/off-grid positions remain in the pool but
+    cannot participate in geometry or be presented as a viable TA selection.
+    """
+    ids=set(map(str,ids))
+    known={c.id for c in candidates}
+    if ids-known:
+        raise ValueError("Override IDs not in approved pool: "+", ".join(sorted(ids-known)))
+    return [replace(c,eligible=True,overridden=True) if c.id in ids and not c.eligible
+            and c.shutter is not None and np.isfinite(c.mag) and np.isfinite(c.sky).all()
+            else c for c in candidates]
+
+
 def _hull(xy):
     xy=np.unique(np.asarray(xy,float),axis=0)
     if len(xy) < 3:
@@ -361,7 +376,7 @@ def choose_subset(candidates, science_sky, settings):
 
 
 def optimize(o,c,operability,bin_name="all",settings=None,point_index=1,
-             candidate_ids=None,exclude_ids=()):
+             candidate_ids=None,exclude_ids=(),overrides=None):
     settings=settings or Settings()
     context=_context(o,c,point_index)
     point,_,science,science_mask,note=context
@@ -371,6 +386,8 @@ def optimize(o,c,operability,bin_name="all",settings=None,point_index=1,
     results=[]
     for b in bins:
         candidates=screen(o,c,b,settings,operability,point_index,candidate_ids,exclude_ids,context)
+        if overrides and b in overrides:
+            candidates=allow_screened(candidates,overrides[b])
         selected,baseline,opt,bright,method=choose_subset(candidates,science,settings)
         results.append(Result(b,candidates,selected,baseline,opt,bright,method,settings,
             o.number,c.name,point_index,point,o.pa,science,science_mask,note,
@@ -390,6 +407,8 @@ def summary(r):
            f"magnitude margin {r.settings.magnitude_margin:g}; "
            f"operability {'strict' if r.settings.strict_operability else 'warn-only'}.",
            "Not an APT bin; confirm actual first pointing of each visit, astrometry, isolation and operability in APT."]
+    manual=[c.id for c in r.candidates if c.overridden]
+    if manual:lines.append("Manual screen overrides (geometry only, NOT TA validated): "+", ".join(manual)+". Original rejection reasons retained in diagnostics.")
     if r.optimized:
         lines += [f"Selected IDs: {', '.join(c.id for c in r.selected)}",
                   f"Brightness baseline IDs: {', '.join(c.id for c in r.baseline)}",
@@ -415,10 +434,10 @@ def candidate_csv(path,r):
         w=csv.writer(f)
         w.writerow(["ID","RA","Dec","TA_bin","TA_ABmag","MSA_x_arcsec","MSA_y_arcsec",
                     "Q_approx","d_approx","s_approx","previous_reference","screen_pass",
-                    "optimized","brightness_baseline","exclusion_reasons","warnings"])
+                    "geometry_eligible","optimized","brightness_baseline","manual_override","exclusion_reasons","warnings"])
         for c in r.candidates:
             w.writerow([c.id,c.ra,c.dec,r.bin_name,c.mag,*c.mask,*(c.shutter or ("","","")),
-                        c.reference,c.eligible,c.id in selected,c.id in baseline,
+                        c.reference,not c.reasons,c.eligible,c.id in selected,c.id in baseline,c.overridden,
                         "; ".join(c.reasons),"; ".join(c.warnings)])
 
 
@@ -434,6 +453,41 @@ def bin_csv(path,results):
                         a.quadrants if a else "",a.rms_radius if a else "",
                         a.max_error_mas if a else "",a.score if a else "",b.score if b else "",
                         len(a.worst_by_dropout)-1 if a else "",r.method])
+
+
+def pool_updates(cat, ids, replace=False):
+    """Compute flag-only updates for a vetted pool, independent of screen pass.
+    Default is additive; replacement is an explicit operation.
+    """
+    if "Reference" not in cat.header:
+        raise ValueError("Catalog lacks the Reference column")
+    ids=set(map(str,ids))
+    if not ids:raise ValueError("No reference IDs to save")
+    if ids-cat.rows.keys():
+        raise ValueError("Unknown reference ID(s): "+", ".join(sorted(ids-cat.rows.keys())))
+    return {k:k in ids for k,r in cat.rows.items()
+            if (replace or k in ids) and cat.ref(r)!=(k in ids)}
+
+
+def save_reference_aptx(project,cat,dest,ids,replace=False):
+    """Stage and export atomically; restore prior in-memory edits on failure.
+    Save a new copy even if every requested flag is already set.
+    """
+    if not any(cat is c for c in project.catalogs.values()):
+        raise ValueError("Catalog is not part of this project")
+    updates=pool_updates(cat,ids,replace)
+    old={k:cat.rows[k]["Reference"] for k in updates}
+    dirty=set(cat.changed)
+    try:
+        for k,value in updates.items():
+            cat.rows[k]["Reference"]="true" if value else "false"
+            cat.changed.add(k)
+        out=project.export_aptx(dest,allow_unchanged=True)
+    except Exception:
+        for k,value in old.items():cat.rows[k]["Reference"]=value
+        cat.changed.clear();cat.changed.update(dirty)
+        raise
+    return out,len(updates)
 
 
 def reference_updates(cat,result):
@@ -481,10 +535,13 @@ def plot(fig,r):
     def dots(candidates,**kwargs):
         if candidates:ax.scatter(*np.asarray([c.mask for c in candidates]).T,**kwargs)
     dots([c for c in r.candidates if not c.eligible and c.shutter],marker="x",c="#c56a6a",s=18,label="Screened out")
-    dots([c for c in r.candidates if c.eligible and c.id not in selected|baseline],
+    dots([c for c in r.candidates if c.eligible and not c.overridden and c.id not in selected|baseline],
          marker="o",c="#8999aa",s=19,label="Other eligible")
     dots([c for c in r.baseline if c.id not in selected],marker="o",facecolor="none",edgecolor="#df9c33",s=60,lw=1.4,label="Brightness only")
-    dots(list(r.selected),marker="o",c="#008578",edgecolor="white",s=61,lw=.6,zorder=5,label="Optimized")
+    dots([c for c in r.candidates if c.overridden and c.id not in selected],
+         marker="^",c="#a56bc3",edgecolor="white",s=45,lw=.6,zorder=4,label="Manual override")
+    dots([c for c in r.selected if not c.overridden],marker="o",c="#008578",edgecolor="white",s=61,lw=.6,zorder=5,label="Optimized")
+    dots([c for c in r.selected if c.overridden],marker="^",c="#a56bc3",edgecolor="#008578",s=75,lw=1.4,zorder=6,label="Optimized (override)")
     for c in r.selected:
         ax.annotate(c.id,c.mask,xytext=(4,4),textcoords="offset points",fontsize=6.5,color="#195d59",clip_on=True)
     ax.set(xlim=(-123,123),ylim=(-120,120),aspect="equal",
@@ -507,6 +564,7 @@ def plot(fig,r):
     fig.text(.025,.025,"Approximate shutter projection; equal centroid scatter; not APT flight validation. "
              "Brightness baseline is a screened proxy.",fontsize=7,color="#526171")
     fig.subplots_adjust(left=.09,right=.96,bottom=.25,top=.86,wspace=.35)
+    return ax
 
 
 def save_results(directory,results):
@@ -524,14 +582,14 @@ def save_results(directory,results):
     return out
 
 
-def build_tab(parent, root, current, operability, project, after_stage, open_finder=None):
+def build_tab(parent, root, current, operability, project, after_stage, open_finder=None, save_pool=None):
     """Tk notebook pane. The optimizer itself is backend-independent."""
     import tkinter as tk
     from tkinter import ttk, messagebox
     from matplotlib.figure import Figure
     from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 
-    state={"results":[],"context":None,"changing":False,"view_context":None}
+    state={"results":[],"context":None,"changing":False,"view_context":None,"overrides":{}, "ax":None,"clicked":None}
     binvar=tk.StringVar(value="all")
     pointvar=tk.StringVar(value="1")
     maxvar=tk.StringVar(value="8")
@@ -572,6 +630,10 @@ def build_tab(parent, root, current, operability, project, after_stage, open_fin
     ttk.Button(buttons,text="Export diagnostics…",command=lambda:action(export_diagnostics)).pack(side="left",padx=2)
     ttk.Button(buttons,text="Export catalog CSV…",command=lambda:action(export_csv)).pack(side="left",padx=2)
     ttk.Button(buttons,text="Stage reference flags…",command=lambda:action(stage)).pack(side="left",padx=2)
+    controls=ttk.Frame(parent,padding=(5,0,5,3));controls.pack(fill="x")
+    ttk.Button(controls,text="Review / include screened-out…",command=lambda:action(review_screen)).pack(side="left",padx=2)
+    if save_pool is not None:
+        ttk.Button(controls,text="Save references APTX…",command=lambda:action(save_direct)).pack(side="left",padx=2)
     if open_finder is not None:
         ttk.Button(buttons,text="Find candidates…",command=open_finder).pack(side="left",padx=2)
     ttk.Label(parent,textvariable=status,wraplength=1000,padding=(5,0)).pack(fill="x")
@@ -593,12 +655,14 @@ def build_tab(parent, root, current, operability, project, after_stage, open_fin
     def detail(text):
         info.configure(state="normal");info.delete("1.0","end");info.insert("1.0",text);info.configure(state="disabled")
     def placeholder():
+        state["ax"]=None;state["clicked"]=None
         fig.clear();ax=fig.add_subplot();ax.axis("off")
         ax.text(.5,.5,"Optimize vetted reference candidates at a saved pointing.\n"
                 "The science mask will not be changed.",ha="center",va="center",wrap=True,transform=ax.transAxes)
         canvas.draw_idle()
     def invalidate(*_):
         if state["changing"]:return
+        if _:state["overrides"].clear()  # changed inputs require a fresh manual review
         state["results"]=[];state["context"]=None
         table.delete(*table.get_children())
         detail("Choose a TA bin or test all bins. Confirm the actual visit-first pointing in APT.")
@@ -611,7 +675,7 @@ def build_tab(parent, root, current, operability, project, after_stage, open_fin
         pointbox["values"]=list(map(str,range(1,len(c.points)+1)))
         context=(o.number,c.name)
         if state["view_context"]!=context:
-            poolvar.set("");pointvar.set("1")
+            poolvar.set("");pointvar.set("1");state["overrides"].clear()
         elif pointvar.get() not in pointbox["values"]:pointvar.set("1")
         state["view_context"]=context
         state["changing"]=False
@@ -627,17 +691,19 @@ def build_tab(parent, root, current, operability, project, after_stage, open_fin
         if not state["results"]:return
         r=chosen()
         detail(summary(r))
-        plot(fig,r);canvas.draw_idle()
-    def run():
+        state["ax"]=plot(fig,r);state["clicked"]=None;canvas.draw_idle()
+    def run(prefer_bin=None):
         import re
         o,c=current()
         settings=Settings(int(maxvar.get()),int(dropvar.get()),float(sigvar.get()),int(guardvar.get()),
                           float(edgevar.get()),float(magvar.get()),strictvar.get(),neighbors.get())
         ids=[s for s in re.split(r"[\s,]+",poolvar.get().strip()) if s] or None
+        pool=set(ids) if ids is not None else {k for k,row in o.cat.rows.items() if o.cat.ref(row)}
+        state["overrides"]={b:set(v)&pool for b,v in state["overrides"].items()}
         invalidate()
         status.set("Evaluating screened candidates and dropout scenarios…");root.update_idletasks()
         try:
-            rs=optimize(o,c,operability(),binvar.get(),settings,int(pointvar.get()),ids)
+            rs=optimize(o,c,operability(),binvar.get(),settings,int(pointvar.get()),ids,overrides=state["overrides"])
         except Exception:
             status.set("Optimization failed. Check inputs and try again.");raise
         state["results"]=rs;state["context"]=(o.number,c.name)
@@ -647,8 +713,87 @@ def build_tab(parent, root, current, operability, project, after_stage, open_fin
                 a.count if a else 0,a.quadrants if a else "—",
                 f"{a.max_error_mas:.1f}" if a else "—",f"{a.score:.1f}" if a else "—",
                 f"{b.score:.1f}" if b else "—"))
-        table.selection_set("0");table.focus("0");table.see("0");display()
+        ix=str(next((i for i,r in enumerate(rs) if r.bin_name==prefer_bin),0))
+        table.selection_set(ix);table.focus(ix);table.see(ix);display()
         status.set("Select a bin to inspect the proposed subset. Geometry-only ranking; confirm all objects and visit pointing in APT.")
+    def click_candidate(event):
+        if nav.mode or event.inaxes is not state["ax"] or event.xdata is None:return
+        r=chosen()
+        visible=[c for c in r.candidates if c.shutter]
+        if not visible:return
+        # Pick in display pixels, consistent at any zoom.
+        pixels=event.inaxes.transData.transform([c.mask for c in visible])
+        ds=np.linalg.norm(pixels-[event.x,event.y],axis=1);i=int(np.argmin(ds))
+        if ds[i]>12:return
+        x=visible[i];state["clicked"]=x.id
+        detail(f"ID {x.id} · {r.bin_name} · Q{x.shutter[0]} · mag {x.mag:.2f}\n"
+               f"{'Manual override' if x.overridden else 'Eligible' if x.eligible else 'Screened out'}: "
+               + ("; ".join(x.reasons) or "no rejection reasons")
+               + "\nWarnings: "+("; ".join(x.warnings) or "none")
+               +"\nUse Review / include screened-out to change geometry eligibility, or Save references APTX to retain the full pool.")
+    def review_screen():
+        r=chosen()
+        failures=[x for x in r.candidates if x.reasons]
+        if not failures:
+            messagebox.showinfo("Screen review","No rejected candidates in this bin.",parent=root);return
+        win=tk.Toplevel(root);win.title(f"Review screening · {r.bin_name}");win.geometry("850x440")
+        win.transient(root)
+        ttk.Label(win,text="Select rows to allow them in the geometry optimizer despite the listed reasons. "
+            "This does not make them valid TA objects in APT. Missing magnitudes or off-grid positions cannot be overridden for geometry.",
+            wraplength=810,padding=8).pack(fill="x")
+        frame=ttk.Frame(win,padding=5);frame.pack(fill="both",expand=True)
+        cols=("id","q","mag","state","why")
+        tree=ttk.Treeview(frame,columns=cols,show="headings",selectmode="extended")
+        for col,title,width in zip(cols,("ID","Q","Mag","Geometry","Screen failure"),(90,35,60,110,510)):
+            tree.heading(col,text=title);tree.column(col,width=width,minwidth=30,anchor="w")
+        sy=ttk.Scrollbar(frame,orient="vertical",command=tree.yview);tree.configure(yscrollcommand=sy.set)
+        sy.pack(side="right",fill="y");tree.pack(side="left",fill="both",expand=True)
+        eligible_override={x.id for x in failures if x.shutter and np.isfinite(x.mag) and np.isfinite(x.sky).all()}
+        for x in failures:
+            tree.insert("","end",iid=x.id,values=(x.id,x.shutter[0] if x.shutter else "—",
+                f"{x.mag:.2f}" if np.isfinite(x.mag) else "—",
+                "Allowed manually" if x.overridden else "Screened out" if x.id in eligible_override else "Not overrideable",
+                "; ".join(x.reasons)))
+        if state["clicked"] in tree.get_children():tree.selection_set(state["clicked"]);tree.see(state["clicked"])
+        def change(allow):
+            chosen_ids=set(tree.selection())
+            if not chosen_ids:return
+            if allow:
+                if chosen_ids-eligible_override:
+                    messagebox.showerror("Cannot override", "Some selected rows lack valid magnitudes or projected shutters. Save the approved pool to keep their Reference flags instead.",parent=win);return
+                if not messagebox.askyesno("Manual geometry override",
+                    f"Allow {len(chosen_ids)} screened object(s) in this TA bin? They will be considered by the optimizer, "
+                    "not necessarily selected. Original rejection reasons remain visible. APT can still reject them.",parent=win):return
+            overrides=state["overrides"].setdefault(r.bin_name,set())
+            if allow:overrides.update(chosen_ids)
+            else:overrides.difference_update(chosen_ids)
+            win.destroy();run(r.bin_name)
+        footer=ttk.Frame(win,padding=8);footer.pack(fill="x")
+        ttk.Button(footer,text="Select all reviewable failures",command=lambda:tree.selection_set(*[x.id for x in failures if x.id in eligible_override])).pack(side="left",padx=3)
+        ttk.Button(footer,text="Allow selected in optimizer",command=lambda:action(lambda:change(True))).pack(side="left",padx=3)
+        ttk.Button(footer,text="Restore screen for selected",command=lambda:action(lambda:change(False))).pack(side="left",padx=3)
+        ttk.Button(footer,text="Close",command=win.destroy).pack(side="right")
+        win.grab_set()
+    def save_direct():
+        r=chosen();o,_=current()
+        if save_pool is None:return
+        win=tk.Toplevel(root);win.title("Choose Reference flags");win.transient(root)
+        var=tk.StringVar(value="pool")
+        ttk.Label(win,text="Choose which IDs to mark Reference=true. "
+            "The approved pool includes the red crosses; this does not bypass APT's acquisition selection.",
+            padding=10,wraplength=580).pack(fill="x")
+        ttk.Radiobutton(win,text=f"Approved pool ({len(r.candidates)} IDs), retain existing flags",variable=var,value="pool").pack(anchor="w",padx=10,pady=4)
+        ttk.Radiobutton(win,text=f"Only approved pool ({len(r.candidates)} IDs), clear other flags",variable=var,value="pool_replace").pack(anchor="w",padx=10,pady=4)
+        for mode,label in (("selected",f"Optimized subset ({len(r.selected)} IDs), retain existing flags"),
+                           ("replace",f"Only optimized subset ({len(r.selected)} IDs), clear other flags")):
+            ttk.Radiobutton(win,text=label,variable=var,value=mode,
+                state="normal" if r.selected else "disabled").pack(anchor="w",padx=10,pady=4)
+        def proceed():
+            mode=var.get();is_pool=mode in ("pool","pool_replace");obj=[x.id for x in (r.candidates if is_pool else r.selected)]
+            win.destroy()
+            save_pool(o.cat,obj,mode in ("replace","pool_replace"),"approved reference pool (including screened-out IDs)" if is_pool else "optimized subset")
+        ttk.Button(win,text="Choose destination and save…",command=lambda:action(proceed)).pack(pady=10)
+        win.grab_set()
     def export_diagnostics():
         chosen()
         base=m.file_dialog("askdirectory",parent=root,title="Choose parent directory for a new MSATA results folder")
@@ -676,12 +821,14 @@ def build_tab(parent, root, current, operability, project, after_stage, open_fin
         n=stage_reference_flags(o.cat,r)
         after_stage(n)
     table.bind("<<TreeviewSelect>>",display)
+    canvas.mpl_connect("button_press_event",lambda event:action(lambda:click_candidate(event)))
     for var in (binvar,pointvar,maxvar,dropvar,sigvar,guardvar,edgevar,magvar,strictvar,neighbors,poolvar):
         var.trace_add("write",invalidate)
     def load_pool(ids,point,bin_name,screen):
         # Match the finder screening settings so approval is not silently
         # evaluated at a different pointing or with different risk criteria.
         state["changing"]=True
+        state["overrides"].clear()
         try:
             poolvar.set(", ".join(ids));pointvar.set(str(point));binvar.set(bin_name)
             guardvar.set(str(screen.guard));edgevar.set(str(screen.edge_margin))
