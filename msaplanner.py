@@ -259,7 +259,10 @@ class Project:
             for no,o in self.obs.items():
                 for cn,c in o.configs.items():
                     co=check.obs[no].configs[cn]
-                    if c.original!=co.original or c.targets!=co.targets:raise ValueError("Unexpected science mask change")
+                    if (c.original!=co.original or c.primary!=co.primary or c.filler!=co.filler
+                        or c.slitlets!=co.slitlets or c.point_text!=co.point_text
+                        or c.points!=co.points):
+                        raise ValueError("Unexpected science mask, slitlet, assignment or pointing change")
         except Exception:
             if created:dest.unlink(missing_ok=True)
             raise
@@ -1762,7 +1765,8 @@ def run_gui(project,coords="sky",overlays=None,only=None,wave_model=None,target_
     left=ttk.Frame(pane);right=ttk.Frame(pane,padding=8);pane.add(left,weight=4);pane.add(right,weight=1)
     nb=ttk.Notebook(left);nb.pack(fill="both",expand=True)
     skyframe=ttk.Frame(nb);maskframe=ttk.Frame(nb);overviewframe=ttk.Frame(nb);coverageframe=ttk.Frame(nb)
-    nb.add(skyframe,text="Targets");nb.add(overviewframe,text="Mask overview");nb.add(maskframe,text="Shutter editor");nb.add(coverageframe,text="Wavelength coverage")
+    msataframe=ttk.Frame(nb)
+    nb.add(skyframe,text="Targets");nb.add(overviewframe,text="Mask overview");nb.add(maskframe,text="Shutter editor");nb.add(coverageframe,text="Wavelength coverage");nb.add(msataframe,text="MSATA optimizer")
     sf=Figure(figsize=(7,6));sc=FigureCanvasTkAgg(sf,master=skyframe);st=NavigationToolbar2Tk(sc,skyframe,pack_toolbar=False);st.update();st.pack(side="bottom",fill="x");sc.get_tk_widget().pack(fill="both",expand=True)
     mf=Figure(figsize=(8,6));mc=FigureCanvasTkAgg(mf,master=maskframe);mt=NavigationToolbar2Tk(mc,maskframe,pack_toolbar=False);mt.update();mt.pack(side="bottom",fill="x");mc.get_tk_widget().pack(fill="both",expand=True)
     of=Figure(figsize=(8,7));oc=FigureCanvasTkAgg(of,master=overviewframe);ot=NavigationToolbar2Tk(oc,overviewframe,pack_toolbar=False);ot.update();ot.pack(side="bottom",fill="x");oc.get_tk_widget().pack(fill="both",expand=True)
@@ -1848,6 +1852,11 @@ def run_gui(project,coords="sky",overlays=None,only=None,wave_model=None,target_
         covsummary.configure(state="normal");covsummary.delete("1.0","end")
         covsummary.insert("1.0",desc);covsummary.configure(state="disabled");wc.draw_idle()
     coventry.bind("<Return>",lambda event:action(show_coverage))
+    from msata_optimizer import build_tab
+    def after_msata_stage(n):
+        message.set(f"Staged {n} reference-only flag changes. Save a new catalog APTX and validate in APT.")
+        redraw()
+    refresh_msata=build_tab(msataframe,root,current,lambda:overlays.operability,project,after_msata_stage)
     def redraw(*_):
         o,c=current()
         if o.number not in state["geom"]:state["geom"][o.number]=observation_geometry(o)
@@ -1858,6 +1867,7 @@ def run_gui(project,coords="sky",overlays=None,only=None,wave_model=None,target_
         sc.draw_idle();state["axes"]=mask_plot(mf,c,o,overlays);mc.draw_idle()
         mask_overview(of,o,c,overlays);oc.draw_idle()
         redraw_coverage()
+        refresh_msata()
         eligible=sum(o.cat.eligible(r,binvar.get()) for r in o.cat.rows.values())
         hi={key for key,r in o.cat.rows.items() if finite(r.get("Weight"),0)>=1000}
         info.set(f"{o.label}\n{len(o.cat.rows)} catalog objects\n{len(c.targets)} assigned IDs in {c.name}\n{len(o.target_union())} assigned across observation\n{len(hi-o.target_union())} high-weight IDs unassigned (full catalog)\n{eligible} photometric candidates (full catalog)\nMSATA selection: {o.refs or 'blank'}\nDraft shutters +{len(c.current-c.original)} / −{len(c.original-c.current)}")
@@ -1976,6 +1986,21 @@ def main():
     parser.add_argument("--no-failures",action="store_true",help="Hide failed-shutter markers")
     parser.add_argument("--no-fixed-slits",action="store_true",help="Hide fixed apertures / IFU")
     parser.add_argument("--no-dispersion",action="store_true",help="Hide dispersion-axis arrow")
+    parser.add_argument("--msata-optimize",action="store_true",help="Optimize vetted acquisition references and export diagnostics (no GUI)")
+    parser.add_argument("--msata-bin",choices=["all",*BINS],default="all",help="TA filter/readout bin; default compare all")
+    parser.add_argument("--msata-max-references",type=int,default=8,help="Maximum proposed references (5–20; >8 requires PC confirmation)")
+    parser.add_argument("--msata-dropouts",type=int,default=2,help="Worst-case lost references to optimize (0–3)")
+    parser.add_argument("--msata-sigma-mas",type=float,default=20.,help="Assumed equal per-coordinate centroid scatter in mas")
+    parser.add_argument("--msata-point",type=int,default=1,help="1-based saved pointing index; verify visit first pointing")
+    parser.add_argument("--msata-guard",type=int,default=1,help="Failed-shutter neighborhood guard in cells")
+    parser.add_argument("--msata-edge-margin",type=float,default=.5,help="Nominal quadrant edge margin in arcsec")
+    parser.add_argument("--msata-mag-margin",type=float,default=.2,help="Safety margin inside each photometric bin")
+    parser.add_argument("--msata-warn-operability",action="store_true",help="Warn rather than exclude approximate shutter risks")
+    parser.add_argument("--msata-no-neighbor-check",action="store_true",help="Skip catalog-only neighbor screening (inspect images independently)")
+    parser.add_argument("--msata-candidate-id",action="append",help="Explicit vetted candidate ID (repeat); overrides Reference=true pool")
+    parser.add_argument("--msata-exclude-id",action="append",default=[],help="Exclude a vetted ID (repeat)")
+    parser.add_argument("--msata-out",default="msata_diagnostics",help="New directory for optimizer PNG, CSV and text outputs")
+    parser.add_argument("--msata-export-catalog",metavar="NEW_CSV",help="Explicitly write a new full catalog with optimized reference flags only")
     parser.add_argument("--coverage",metavar="SOURCE_ID",help="Export wavelength-coverage PNG and CSV for this catalog source (no GUI)")
     parser.add_argument("--coverage-out",default="coverage",metavar="DIR",help="Wavelength-coverage export directory")
     parser.add_argument("--config",help="Limit wavelength plot to one configuration (or select initial GUI configuration)")
@@ -1989,7 +2014,7 @@ def main():
     args=parser.parse_args()
     if args.trace_halfwidth is not None and not 0<=args.trace_halfwidth<=364:parser.error("--trace-halfwidth must be between 0 and 364")
     if not args.aptx:
-        if args.report or args.diagnostics or args.coverage:parser.error("APTX path required")
+        if args.report or args.diagnostics or args.coverage or args.msata_optimize:parser.error("APTX path required")
         import tkinter as tk
         from tkinter import filedialog
         r=tk.Tk();r.withdraw()
@@ -2000,6 +2025,8 @@ def main():
     if args.config and not args.obs:parser.error("--config requires --obs")
     if args.config and args.config not in project.obs[args.obs].configs:parser.error("Configuration does not exist")
     if args.coverage and not args.obs:parser.error("--coverage requires --obs")
+    if args.msata_optimize and not (args.obs and args.config):parser.error("--msata-optimize requires --obs and --config")
+    if args.msata_export_catalog and not args.msata_optimize:parser.error("--msata-export-catalog requires --msata-optimize")
     if args.target_info and not (args.obs and args.config):parser.error("--target-info requires --obs and --config")
     try:
         wave_model=WavelengthModel(args.wavelength_table,args.wave_range or ("crds" if args.wavelengthrange else "extended"),args.wavelengthrange)
@@ -2032,6 +2059,21 @@ def main():
         coverage_csv(out/f"{name}.csv",o,args.coverage,rows,wave_model)
         print(wave_model.range_label,format_interval(wave_model.band(band_key(o))),"μm")
         print(coverage_summary(rows));print(f"Wavelength coverage saved to {out.resolve()}")
-    if not args.report and not args.diagnostics and not args.coverage:
+    if args.msata_optimize:
+        from msata_optimizer import Settings,optimize,summary,save_results,export_catalog
+        o=project.obs[args.obs];c=o.configs[args.config]
+        try:
+            settings=Settings(args.msata_max_references,args.msata_dropouts,args.msata_sigma_mas,
+                args.msata_guard,args.msata_edge_margin,args.msata_mag_margin,
+                not args.msata_warn_operability,not args.msata_no_neighbor_check)
+            results=optimize(o,c,overlays.operability,args.msata_bin,settings,args.msata_point,
+                args.msata_candidate_id,args.msata_exclude_id)
+            dest=save_results(args.msata_out,results)
+            print(summary(results[0]));print("MSATA diagnostics:",dest.resolve())
+            if args.msata_export_catalog:
+                export_catalog(args.msata_export_catalog,o.cat,results[0])
+                print("Catalog copy exported: confirm other visits sharing this catalog before import.")
+        except (ValueError,OSError,KeyError) as e:parser.error(str(e))
+    if not args.report and not args.diagnostics and not args.coverage and not args.msata_optimize:
         run_gui(project,args.coords,overlays,args.obs,wave_model,target_info,args.config)
 if __name__=="__main__":main()
