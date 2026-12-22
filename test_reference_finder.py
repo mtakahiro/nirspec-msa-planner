@@ -2,6 +2,7 @@
 import csv
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 import numpy as np
 from matplotlib.figure import Figure
@@ -80,6 +81,35 @@ class TestReferenceFinder(unittest.TestCase):
         results=a.optimize(self.o,self.c,self.op,candidate_ids=f.approval_pool(r,approved))
         self.assertEqual(len(results[0].candidates),len(approved))
         self.assertEqual(self.o.cat.rows,self.before)
+
+    def test_filetype_filters_not_sent_to_macos_tk(self):
+        # Regression: native Cocoa setAllowedFileTypes may abort, not raise.
+        from tkinter import filedialog
+        filters=[("FITS",("*.fits","*.fit","*.fits.gz","*.fz")),("All","*")]
+        for kind,result in (("askopenfilename","/tmp/a.fits"),
+                            ("askopenfilenames",("/tmp/a.fits",)),
+                            ("asksaveasfilename","/tmp/a.csv")):
+            with self.subTest(kind=kind), patch.object(filedialog,kind,return_value=result) as picker:
+                with patch.object(m.sys,"platform","darwin"):
+                    self.assertEqual(m.file_dialog(kind,title="Choose image",filetypes=filters),result)
+                picker.assert_called_once_with(title="Choose image")
+                picker.reset_mock()
+                with patch.object(m.sys,"platform","linux"):
+                    self.assertEqual(m.file_dialog(kind,title="Choose image",filetypes=filters),result)
+                picker.assert_called_once_with(title="Choose image",filetypes=filters)
+
+    def test_finder_fits_cli_passes_path_without_native_chooser(self):
+        path=str(self.base/"mosaic with spaces.fits.gz")
+        args=["msaplanner.py",str(self.project.path),"--coords","msa","--finder-fits",path]
+        with patch.object(m.sys,"argv",args), patch.object(m,"run_gui") as gui, patch.object(m,"file_dialog") as picker:
+            m.main()
+        picker.assert_not_called()
+        gui.assert_called_once()
+        self.assertEqual(gui.call_args.args[-1],path)
+
+    def test_missing_fits_path_error(self):
+        with self.assertRaisesRegex(ValueError,"FITS file not found"):
+            f.FITSImage(self.base/"missing.fits")
 
     def test_image_scale(self):
         self.assertEqual(f._scale_image(np.ones((3,3)))[0],1)

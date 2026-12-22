@@ -1,4 +1,4 @@
-# MSA Planner — v0.5.0.dev2 (MSATA optimizer development branch)
+# MSA Planner — v0.5.0.dev3 (MSATA optimizer development branch)
 Python desktop diagnostic and draft-mask editor for JWST NIRSpec MOS projects.
 
 ![Example MSA mask with failed shutters, spectral-overlap guides, fixed slits and source-specific wavelength coverage](examples/preview.png)
@@ -37,7 +37,7 @@ python msaplanner.py /path/to/program.aptx --diagnostics ./diagnostics --obs 1 -
 python msaplanner.py /path/to/program.aptx --diagnostics ./diagnostics
 ```
 
-## Reference Candidate Finder (development version 0.5.0.dev2)
+## Reference Candidate Finder (development version 0.5.0.dev3)
 
 The new **Reference finder** tab searches the entire ingested APT catalog
 (not only Reference=true rows). It does not detect new sources outside the
@@ -83,7 +83,17 @@ python -m pip install -e '.[imaging]'
 ```
 
 Choose a 2D celestial-WCS FITS image using **Load FITS**; the SCI extension is
-preferred if present. The approximate MSA-coordinate backdrop is resampled
+preferred if present. On macOS, native chooser file-type filters are omitted
+to avoid a Tk 8.6 Cocoa crash. If the native chooser still fails, select
+**FITS path…** and paste the full filename, or start the GUI directly with:
+
+```bash
+python msaplanner.py program.aptx --coords msa --finder-fits "/path/to/mosaic.fits"
+```
+
+The CLI option opens the Reference finder tab with the image preloaded; click
+**Scan catalog** to show the mosaic. This bypasses the FITS file chooser.
+The approximate MSA-coordinate backdrop is resampled
 from the WCS; the cutout uses the source RA/Dec directly and shows an
 illustrative 3.2 arcsec square and 0.3 arcsec diameter guide in native image
 pixel axes (not the rotated flight TA stamp). No imaging is uploaded or
@@ -107,7 +117,7 @@ No newly discovered candidates are automatically approved.
 
 ## Experimental geometry-based MSATA optimizer
 
-This feature is on `feature/msata-optimizer` (development version 0.5.0.dev2).
+This feature is on `feature/msata-optimizer` (development version 0.5.0.dev3).
 It proposes a reference-object subset **without changing the science pointing,
 science allocation, commanded shutters, or slitlet groups**. It does not
 regenerate an APT acquisition configuration or simulate the flight algorithm.

@@ -527,7 +527,7 @@ def save_results(directory,results):
 def build_tab(parent, root, current, operability, project, after_stage, open_finder=None):
     """Tk notebook pane. The optimizer itself is backend-independent."""
     import tkinter as tk
-    from tkinter import ttk, filedialog, messagebox
+    from tkinter import ttk, messagebox
     from matplotlib.figure import Figure
     from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 
@@ -651,7 +651,7 @@ def build_tab(parent, root, current, operability, project, after_stage, open_fin
         status.set("Select a bin to inspect the proposed subset. Geometry-only ranking; confirm all objects and visit pointing in APT.")
     def export_diagnostics():
         chosen()
-        base=filedialog.askdirectory(parent=root,title="Choose parent directory for a new MSATA results folder")
+        base=m.file_dialog("askdirectory",parent=root,title="Choose parent directory for a new MSATA results folder")
         if not base:return
         from datetime import datetime
         out=Path(base)/("msata_diagnostics_"+datetime.now().strftime("%Y%m%d_%H%M%S"))
@@ -661,7 +661,7 @@ def build_tab(parent, root, current, operability, project, after_stage, open_fin
         if not r.optimized:raise ValueError("No viable subset in selected bin")
         if not messagebox.askyesno("Export reference flags","Write a NEW full catalog CSV with only the optimized reference IDs marked true? "
             "This pool is for the selected pointing; it may not suit other visits or observations.",parent=root):return
-        p=filedialog.asksaveasfilename(parent=root,defaultextension=".csv",
+        p=m.file_dialog("asksaveasfilename",parent=root,defaultextension=".csv",
              initialfile=f"obs{o.number}_{r.config}_msata_catalog.csv",filetypes=[("CSV","*.csv")])
         if p:export_catalog(p,o.cat,r);status.set(f"Exported reference-only catalog copy: {p}")
     def stage():

@@ -208,14 +208,15 @@ def export_review(path,result,approved):
 class FITSImage:
     """Optional WCS FITS mosaic reader: read only the required image sections."""
     def __init__(self,path):
+        self.path=Path(path).expanduser()
+        if not self.path.is_file():raise ValueError(f"FITS file not found: {self.path}")
         try:
             from astropy.io import fits
             from astropy.wcs import WCS
             from astropy.wcs.utils import proj_plane_pixel_scales
         except ImportError as exc:
             raise ValueError("FITS inspection requires astropy: python -m pip install '.[imaging]'") from exc
-        self.path=Path(path)
-        with fits.open(path,memmap=False,lazy_load_hdus=True) as hdus:
+        with fits.open(self.path,memmap=False,lazy_load_hdus=True) as hdus:
             indices=list(range(len(hdus)))
             indices.sort(key=lambda i:hdus[i].name.upper() not in ("SCI","SCIENCE"))
             for i in indices:
@@ -328,7 +329,7 @@ def plot_map(ax,result,approved=(),selected=None,visible=None,backdrop=None):
 
 def build_tab(parent,root,current,operability,send_to_optimizer):
     import tkinter as tk
-    from tkinter import ttk,filedialog,messagebox
+    from tkinter import ttk,messagebox,simpledialog
     from matplotlib.figure import Figure
     from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg,NavigationToolbar2Tk
 
@@ -344,6 +345,7 @@ def build_tab(parent,root,current,operability,send_to_optimizer):
     searchvar=tk.StringVar();backgroundvar=tk.BooleanVar(value=True)
     status=tk.StringVar(value="Scan the selected pointing to find potential reference objects.")
     counts=tk.StringVar(value="")
+    image_label=tk.StringVar(value="No FITS image loaded")
     def action(fn):
         try:fn()
         except Exception as exc:messagebox.showerror("Reference Candidate Finder",str(exc),parent=root)
@@ -377,9 +379,12 @@ def build_tab(parent,root,current,operability,send_to_optimizer):
     ttk.Combobox(tools,textvariable=viewvar,values=["New + approved","New candidates","Approved","Existing refs","All in field","Screen failures"],
                 width=17,state="readonly").pack(side="left",padx=3)
     entry(tools,"ID",searchvar,10)
-    ttk.Button(tools,text="Load FITS…",command=lambda:action(load_image)).pack(side="left",padx=3)
-    ttk.Checkbutton(tools,text="FITS backdrop",variable=backgroundvar,command=lambda:action(refresh_plot)).pack(side="left")
-    ttk.Button(tools,text="Cutout…",command=lambda:action(cutout)).pack(side="left",padx=3)
+    imaging=ttk.Frame(parent,padding=(5,2));imaging.pack(fill="x")
+    ttk.Button(imaging,text="Load FITS…",command=lambda:action(load_image)).pack(side="left",padx=3)
+    ttk.Button(imaging,text="FITS path…",command=lambda:action(enter_image_path)).pack(side="left",padx=3)
+    ttk.Checkbutton(imaging,text="FITS backdrop",variable=backgroundvar,command=lambda:action(refresh_plot)).pack(side="left")
+    ttk.Button(imaging,text="Cutout…",command=lambda:action(cutout)).pack(side="left",padx=3)
+    ttk.Label(imaging,textvariable=image_label).pack(side="left",padx=5)
     ttk.Label(parent,textvariable=status,wraplength=1000,padding=(5,0)).pack(fill="x")
     ttk.Label(parent,textvariable=counts,wraplength=1000,padding=(5,0)).pack(fill="x")
 
@@ -543,13 +548,29 @@ def build_tab(parent,root,current,operability,send_to_optimizer):
     def export():
         r=state["result"]
         if r is None:raise ValueError("Scan first")
-        p=filedialog.asksaveasfilename(parent=root,defaultextension=".csv",
+        p=m.file_dialog("asksaveasfilename",parent=root,defaultextension=".csv",
             initialfile=f"obs{r.obs_number}_{r.config}_reference_review.csv",filetypes=[("CSV","*.csv")])
         if p:export_review(p,r,state["approved"]);status.set(f"Exported candidate review: {p}")
     def load_image():
-        p=filedialog.askopenfilename(parent=root,filetypes=[("FITS","*.fits *.fit *.fits.gz *.fz"),("All","*")])
-        if not p:return
-        img=FITSImage(p);state["image"]=img;state["background"]=None
+        p=m.file_dialog("askopenfilename",parent=root,title="Load celestial-WCS FITS image",
+                        filetypes=[("FITS",("*.fits","*.fit","*.fts","*.fits.gz","*.fz")),("All","*")])
+        if p:load_image_path(p)
+    def enter_image_path():
+        p=simpledialog.askstring("FITS image path",
+            "Paste the full FITS filename (without surrounding quotes):",
+            parent=root,initialvalue=str(state["image"].path) if state["image"] else "")
+        if p and p.strip():load_image_path(p.strip())
+    def load_image_path(p):
+        # Reuse exactly the same loader for chooser, explicit path and CLI.
+        # Do not discard the current image if opening the replacement fails.
+        status.set("Opening FITS image…");root.update_idletasks()
+        try:
+            img=FITSImage(p)
+        except Exception:
+            status.set("FITS image could not be opened; existing image unchanged.")
+            raise
+        state["image"]=img;state["background"]=None
+        image_label.set(f"{img.path.name} (HDU {img.index})")
         if state["result"] is not None:
             try:state["background"]=img.backdrop(state["result"])
             except Exception as exc:status.set(f"FITS loaded for cutouts; backdrop unavailable: {exc}");refresh_plot();return
@@ -580,4 +601,4 @@ def build_tab(parent,root,current,operability,send_to_optimizer):
         v.trace_add("write",invalidate)
     for v in (quadrantvar,viewvar,searchvar):v.trace_add("write",redraw_table)
     placeholder()
-    return refresh
+    return refresh,load_image_path

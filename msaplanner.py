@@ -37,6 +37,18 @@ BINS = {
 DEFAULT_BIN = "F140X / NRSRAPID"
 # APT schema coordinates: q,d,s. d=dispersion index; s=spatial index.
 Shutter = tuple[int, int, int]
+def file_dialog(kind, **options):
+    """Avoid Cocoa Tk 8.6 native file-type filter crashes on macOS.
+
+    A native Objective-C abort cannot be caught by a Python exception handler.
+    Leave file selection unfiltered on macOS; readers still validate content.
+    Other platforms retain their filename filters.
+    """
+    from tkinter import filedialog
+    if sys.platform == "darwin":
+        options.pop("filetypes", None)
+    return getattr(filedialog, kind)(**options)
+
 def local(e):
     return ET.QName(e).localname
 def children(e,n):
@@ -1713,9 +1725,9 @@ def diagnostics(project,outdir,only=None,coords="sky",overlays=None):
                     for key,r in o.cat.rows.items():w2.writerow([r[h] for h in cols]+[key in c.targets,key in c.primary,key in c.filler,o.cat.eligible(r,DEFAULT_BIN)])
     print(f"Diagnostics saved to {out.resolve()}")
 
-def run_gui(project,coords="sky",overlays=None,only=None,wave_model=None,target_info=None,initial_config=None):
+def run_gui(project,coords="sky",overlays=None,only=None,wave_model=None,target_info=None,initial_config=None,finder_fits=None):
     import tkinter as tk
-    from tkinter import ttk,filedialog,messagebox
+    from tkinter import ttk,messagebox
     from matplotlib.figure import Figure
     from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg,NavigationToolbar2Tk
 
@@ -1754,7 +1766,7 @@ def run_gui(project,coords="sky",overlays=None,only=None,wave_model=None,target_
         overlays.failures=failedvar.get();overlays.traces=tracevar.get()
         overlays.fixed_slits=fixedvar.get();overlays.dispersion=dispvar.get();redraw()
     def choose_operability():
-        path=filedialog.askopenfilename(parent=root,title="Load operability map",filetypes=[("APT CSV or CRDS JSON","*.csv *.json"),("All","*")])
+        path=file_dialog("askopenfilename",parent=root,title="Load operability map",filetypes=[("APT CSV or CRDS JSON","*.csv *.json"),("All","*")])
         if path:
             overlays.operability=load_operability(path,project);redraw()
             message.set(overlays.operability.source)
@@ -1779,7 +1791,7 @@ def run_gui(project,coords="sky",overlays=None,only=None,wave_model=None,target_
         nb.select(coverageframe)
     def choose_target_info():
         o,c=current()
-        paths=filedialog.askopenfilenames(parent=root,title=f"APT MSA Target Info — Obs {o.number}, {c.name}",
+        paths=file_dialog("askopenfilenames",parent=root,title=f"APT MSA Target Info — Obs {o.number}, {c.name}",
                                           filetypes=[("Target Info CSV","*.csv"),("All","*")])
         if not paths:return
         parsed=[load_apt_target_info(path,o,c) for path in paths]
@@ -1791,7 +1803,7 @@ def run_gui(project,coords="sky",overlays=None,only=None,wave_model=None,target_
     def save_coverage():
         o,c=current()
         if not state["coverage_rows"]:raise ValueError("Select a source and plot coverage first")
-        path=filedialog.asksaveasfilename(parent=root,defaultextension=".csv",
+        path=file_dialog("asksaveasfilename",parent=root,defaultextension=".csv",
                initialfile=f"obs{o.number}_source_{state['selected']}_coverage.csv",filetypes=[("CSV","*.csv")])
         if path:
             coverage_csv(path,o,state["selected"],state["coverage_rows"],wave_model)
@@ -1812,7 +1824,7 @@ def run_gui(project,coords="sky",overlays=None,only=None,wave_model=None,target_
         redraw_coverage()
     rangebox.bind("<<ComboboxSelected>>",lambda e:action(select_range))
     def choose_wavelengthrange():
-        path=filedialog.askopenfilename(parent=root,title="Load NIRSpec WAVELENGTHRANGE reference",
+        path=file_dialog("askopenfilename",parent=root,title="Load NIRSpec WAVELENGTHRANGE reference",
                  filetypes=[("CRDS ASDF or range JSON","*.asdf *.json"),("All","*")])
         if path:
             bands=read_wavelengthrange(path)
@@ -1862,7 +1874,7 @@ def run_gui(project,coords="sky",overlays=None,only=None,wave_model=None,target_
     def send_to_optimizer(ids,point,bin_name,settings):
         nb.select(msataframe)
         load_msata_pool(ids,point,bin_name,settings)
-    refresh_finder=build_finder(finderframe,root,current,lambda:overlays.operability,send_to_optimizer)
+    refresh_finder,load_finder_image=build_finder(finderframe,root,current,lambda:overlays.operability,send_to_optimizer)
     def redraw(*_):
         o,c=current()
         if o.number not in state["geom"]:state["geom"][o.number]=observation_geometry(o)
@@ -1920,20 +1932,20 @@ def run_gui(project,coords="sky",overlays=None,only=None,wave_model=None,target_
         _,c=current();c.reset();redraw()
     def save_apt():
         if not messagebox.askyesno("Catalog-only APTX","Save catalog weight/reference/magnitude edits to a NEW APTX? Draft shutters are NOT included. Replan and validate the modified catalog in APT.",parent=root):return
-        p=filedialog.asksaveasfilename(parent=root,defaultextension=".aptx",initialfile=project.path.stem+"_catalog_edit.aptx",filetypes=[("APTX","*.aptx")])
+        p=file_dialog("asksaveasfilename",parent=root,defaultextension=".aptx",initialfile=project.path.stem+"_catalog_edit.aptx",filetypes=[("APTX","*.aptx")])
         if p:project.export_aptx(p);message.set(f"Saved catalog-only APTX: {p}")
     def save_mask():
         o,c=current()
         if not messagebox.askyesno("Draft mask export","Choose the APT Export to CSV file for this exact original active configuration. The draft mask will not contain updated source assignments or validated nod/spectral constraints. Import into APT as a NEW custom configuration and validate.",parent=root):return
-        template=filedialog.askopenfilename(parent=root,title="Original APT mask CSV",filetypes=[("CSV","*.csv"),("All","*")])
+        template=file_dialog("askopenfilename",parent=root,title="Original APT mask CSV",filetypes=[("CSV","*.csv"),("All","*")])
         if not template:return
-        p=filedialog.asksaveasfilename(parent=root,defaultextension=".csv",initialfile=f"obs{o.number}_{c.name}_draft.csv")
+        p=file_dialog("asksaveasfilename",parent=root,defaultextension=".csv",initialfile=f"obs{o.number}_{c.name}_draft.csv")
         if p:export_mask(c,template,p);message.set(f"Saved APT-importable draft CSV: {p}")
     def save_patch():
-        o,c=current();p=filedialog.asksaveasfilename(parent=root,defaultextension=".json",initialfile=f"obs{o.number}_{c.name}_patch.json")
+        o,c=current();p=file_dialog("asksaveasfilename",parent=root,defaultextension=".json",initialfile=f"obs{o.number}_{c.name}_patch.json")
         if p:export_patch(o,c,p);message.set(f"Saved draft edit list: {p}")
     def save_diag():
-        p=filedialog.askdirectory(parent=root,title="Select diagnostics directory")
+        p=file_dialog("askdirectory",parent=root,title="Select diagnostics directory")
         if p:diagnostics(project,p,coords=coordvar.get(),overlays=overlays);message.set(f"Diagnostics saved to {p}")
     ttk.Label(right,text="Observation status",style="Title.TLabel").pack(anchor="w")
     ttk.Label(right,textvariable=info,justify="left",wraplength=340).pack(anchor="w",pady=5)
@@ -1977,6 +1989,9 @@ def run_gui(project,coords="sky",overlays=None,only=None,wave_model=None,target_
     sc.mpl_connect("button_press_event",click_sky);mc.mpl_connect("button_press_event",click_mask)
     change_obs()
     if initial_config and initial_config in current()[0].configs:cfgvar.set(initial_config);redraw()
+    if finder_fits:
+        nb.select(finderframe)
+        action(lambda:load_finder_image(finder_fits))
     root.mainloop()
 
 def main():
@@ -1998,6 +2013,7 @@ def main():
     parser.add_argument("--finder-fwhm-unit",choices=["arcsec","pixels"],default="arcsec",help="Units of catalog FWHM; confirm the source catalog")
     parser.add_argument("--finder-pixel-scale",type=float,default=.03,help="Arcsec per pixel if FWHM is in pixels")
     parser.add_argument("--finder-known-size-only",action="store_true",help="Exclude objects with missing/zero FWHM from new review shortlist")
+    parser.add_argument("--finder-fits",metavar="FITS",help="Preload a finder FITS mosaic and open the Reference finder tab (GUI; bypasses file chooser)")
     parser.add_argument("--finder-out",default="reference_review.csv",help="New candidate review CSV (never overwritten)")
     parser.add_argument("--msata-optimize",action="store_true",help="Optimize vetted acquisition references and export diagnostics (no GUI)")
     parser.add_argument("--msata-bin",choices=["all",*BINS],default="all",help="TA filter/readout bin; default compare all")
@@ -2025,13 +2041,14 @@ def main():
                         help="Load actual CRDS NIRSpec WAVELENGTHRANGE ASDF (or JSON ranges in µm); selects crds mode by default")
     parser.add_argument("--wavelength-table",metavar="NPZ",help="Optional vMPT dispersion_cutoffs.npz containing per-detector limits, enables PRISM")
     args=parser.parse_args()
+    if args.finder_fits and (args.report or args.diagnostics or args.coverage or args.msata_optimize or args.find_reference_candidates):
+        parser.error("--finder-fits is a GUI option")
     if args.trace_halfwidth is not None and not 0<=args.trace_halfwidth<=364:parser.error("--trace-halfwidth must be between 0 and 364")
     if not args.aptx:
         if args.report or args.diagnostics or args.coverage or args.msata_optimize or args.find_reference_candidates:parser.error("APTX path required")
         import tkinter as tk
-        from tkinter import filedialog
         r=tk.Tk();r.withdraw()
-        args.aptx=filedialog.askopenfilename(title="Open APTX",filetypes=[("JWST APTX","*.aptx")]);r.destroy()
+        args.aptx=file_dialog("askopenfilename",title="Open APTX",filetypes=[("JWST APTX","*.aptx")]);r.destroy()
         if not args.aptx:return
     project=Project(args.aptx)
     if args.obs and args.obs not in project.obs:parser.error("Observation does not exist")
@@ -2105,5 +2122,5 @@ def main():
                 print("Catalog copy exported: confirm other visits sharing this catalog before import.")
         except (ValueError,OSError,KeyError) as e:parser.error(str(e))
     if not args.report and not args.diagnostics and not args.coverage and not args.msata_optimize and not args.find_reference_candidates:
-        run_gui(project,args.coords,overlays,args.obs,wave_model,target_info,args.config)
+        run_gui(project,args.coords,overlays,args.obs,wave_model,target_info,args.config,args.finder_fits)
 if __name__=="__main__":main()
