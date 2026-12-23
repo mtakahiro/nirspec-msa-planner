@@ -1,4 +1,4 @@
-# MSA Planner — v0.5.0.dev7 (MSATA optimizer development branch)
+# MSA Planner — v0.5.0
 Python desktop diagnostic and draft-mask editor for JWST NIRSpec MOS projects.
 
 ![Example MSA mask with failed shutters, spectral-overlap guides, fixed slits and source-specific wavelength coverage](examples/preview.png)
@@ -59,7 +59,7 @@ an embedded catalog and contain the active assignments. A separate primary
 and filler catalog is not safely supported. Verify the parent catalog and
 reference flags in APT before saving or using the optimized reference pool.
 
-## Reference Candidate Finder (development version 0.5.0.dev7)
+## Reference Candidate Finder
 
 The new **Reference finder** tab searches the entire ingested APT catalog
 (not only Reference=true rows). It does not detect new sources outside the
@@ -166,8 +166,7 @@ No newly discovered candidates are automatically approved.
 
 ## Experimental geometry-based MSATA optimizer
 
-This feature is on `feature/msata-optimizer` (development version 0.5.0.dev7).
-It proposes a reference-object subset **without changing the science pointing,
+Available since v0.5.0, the experimental optimizer proposes a reference-object subset **without changing the science pointing,
 science allocation, commanded shutters, or slitlet groups**. It does not
 regenerate an APT acquisition configuration or simulate the flight algorithm.
 Use APT and your program coordinator to confirm the actual selection.
@@ -495,9 +494,8 @@ bash run_msa.sh /path/to/program.aptx --trace-halfwidth 60
 ```
 
 The launcher uses the local .venv if present, otherwise python3. Install
-dependencies first via the setup commands above. If you prefer a single
-Python file, the snapshot is embedded; no extra calibration file is required
-for the default overlay.
+dependencies first via the setup commands above. The default operability snapshot is embedded; no extra calibration file is required
+for the default overlay. Keep the Python modules together when running from source.
 
 ## Workflow
 
@@ -519,8 +517,10 @@ for the default overlay.
    by all observations using that catalog. Save catalog APTX writes a **new**
    archive with catalog changes only. Other members (including plan JSON)
    are byte-preserved; observations and existing masks are not recomputed.
-   Open the copy in APT and regenerate affected plans and reference-star bins.
-   Do not interpret the edited copy as an updated executable observing plan.
+   Open the copy in APT and validate the resulting reference-star selection.
+   Weight or magnitude edits may require replanning; for reference-only edits,
+   confirm how to refresh acquisition without changing the science mask with
+   your program coordinator. Do not interpret the copy as a flight-ready plan.
 4. Switch to Shutter editor. Click to select a shutter index or type Q, d, s;
    choose open/close and 1, 3 or 5 consecutive spatial shutters, then Apply draft
    edit. The exact active XML commanded-shutter list is the baseline. Blue
@@ -545,11 +545,15 @@ for the default overlay.
 ## Tests and repository contents
 
 - `msaplanner.py`: application and command-line interface.
+- `msata_optimizer.py`: experimental candidate screening, geometry ranking and reference-pool export.
+- `reference_finder.py`: candidate discovery, FITS cutouts and catalog inspection.
+- `local_file_browser.py`: portable FITS file picker.
 - `pyproject.toml`: installable package and command-line entry point.
 - `requirements.txt`: core dependencies for direct script execution.
 - `test_msaplanner.py`: regression tests using a wholly synthetic APTX
   fixture generated in a temporary directory. No proprietary proposal or
   private catalog files are needed.
+- `test_msata_optimizer.py`, `test_reference_finder.py`: synthetic regression tests for MSATA and imaging.
 - `MSAVIZ_LICENSE.txt`: upstream license for MSAViz reference data.
 - `run_msa.sh`: optional shell launcher.
 
